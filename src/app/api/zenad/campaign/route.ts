@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
             return NextResponse.json(
-                { error: payload?.error || payload?.message || "Zenad could not accept this campaign." },
+                { error: zenadErrorMessage(payload?.error || payload?.message, "Zenad could not accept this campaign.") },
                 { status: response.status },
             );
         }

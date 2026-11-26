@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 
@@ -29,7 +30,7 @@ export async function POST(request: Request, context: { params: Promise<{ campai
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
-            return NextResponse.json({ error: payload?.error || "Zenad could not sync these metrics." }, { status: response.status });
+            return NextResponse.json({ error: zenadErrorMessage(payload?.error, "Zenad could not sync these metrics.") }, { status: response.status });
         }
         return NextResponse.json({ ok: true });
     } catch {

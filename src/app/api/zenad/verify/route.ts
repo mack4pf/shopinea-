@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
             : {};
         if (!response.ok) {
             return NextResponse.json(
-                { error: payload?.error || "That Zenad API key was not accepted." },
+                { error: zenadErrorMessage(payload?.error || payload?.message, "That Zenad API key was not accepted.") },
                 { status: response.status },
             );
         }

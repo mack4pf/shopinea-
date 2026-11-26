@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON from the Zenad API is checked field by field below */
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 const n = (v: unknown) => { const x = Number(v); return Number.isFinite(x) && x > 0 ? Math.round(x) : 0; };
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
             cache: "no-store",
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) return NextResponse.json({ error: payload?.error || "Zenad could not sync right now." }, { status: response.status });
+        if (!response.ok) return NextResponse.json({ error: zenadErrorMessage(payload?.error, "Zenad could not sync right now."), syncError: payload?.syncError || null }, { status: response.status });
 
         return NextResponse.json({
             credit: { balanceCents: Math.max(0, Number(payload?.credit?.balanceCents) || 0) },

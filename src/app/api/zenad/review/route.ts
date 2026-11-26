@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON from the Zenad API is checked field by field below */
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 const ID = /^[a-f0-9]{24}$/i;
@@ -38,7 +39,7 @@ export async function POST(request: Request) {
             cache: "no-store",
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) return NextResponse.json({ error: payload?.error || "Zenad could not complete this.", upgrade: !!payload?.upgrade }, { status: response.status });
+        if (!response.ok) return NextResponse.json({ error: zenadErrorMessage(payload?.error, "Zenad could not complete this."), upgrade: !!payload?.upgrade }, { status: response.status });
 
         const ad = (a: any) => ({
             id: String(a.id), platform: String(a.platform || ""), hook: String(a.hook || ""), script: String(a.script || ""),

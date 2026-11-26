@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON from the Zenad API is checked field by field below */
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) {
-            return NextResponse.json({ error: payload?.error || "Zenad could not list campaigns." }, { status: response.status });
+            return NextResponse.json({ error: zenadErrorMessage(payload?.error, "Zenad could not list campaigns.") }, { status: response.status });
         }
         const list: any[] = Array.isArray(payload?.campaigns) ? payload.campaigns : [];
         return NextResponse.json({

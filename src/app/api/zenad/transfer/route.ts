@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON from the Zenad API is checked field by field below */
 import { NextResponse } from "next/server";
+import { zenadErrorMessage } from "@/lib/zenad-error";
 
 const MAX_KEY_LENGTH = 1024;
 
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
             const r = await fetch(`${endpoint}/v1/credit-transfers`, { headers, cache: "no-store" });
             const p = await r.json().catch(() => ({}));
             if (r.status === 404) return NextResponse.json({ transfers: [] });
-            if (!r.ok) return NextResponse.json({ error: p?.error || "Zenad could not list transfers." }, { status: r.status });
+            if (!r.ok) return NextResponse.json({ error: zenadErrorMessage(p?.error, "Zenad could not list transfers.") }, { status: r.status });
             return NextResponse.json({ transfers: (Array.isArray(p?.transfers) ? p.transfers : []).map((t: any) => ({ partnerRef: String(t.partnerRef || ""), status: String(t.status || ""), reason: t.reason ? String(t.reason) : null })) });
         }
         if (action !== "send") return NextResponse.json({ error: "Unknown action." }, { status: 400 });
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
         const r = await fetch(`${endpoint}/v1/credit-transfers`, { method: "POST", headers, body: JSON.stringify({ amountUsd, partnerRef }), cache: "no-store" });
         const p = await r.json().catch(() => ({}));
         if (r.status === 404) return NextResponse.json({ error: "Zenad is running an older version without credit transfers. Restart the Zenad server and try again. Your balance was not changed." }, { status: 502 });
-        if (!r.ok) return NextResponse.json({ error: p?.error || "Zenad could not accept this transfer." }, { status: r.status });
+        if (!r.ok) return NextResponse.json({ error: zenadErrorMessage(p?.error, "Zenad could not accept this transfer.") }, { status: r.status });
         return NextResponse.json({ transfer: { id: String(p?.transfer?.id || ""), status: String(p?.transfer?.status || "pending") } });
     } catch {
         return NextResponse.json({ error: "Unable to reach Zenad right now." }, { status: 500 });
