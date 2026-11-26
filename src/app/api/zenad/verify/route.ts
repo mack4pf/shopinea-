@@ -35,11 +35,21 @@ export async function POST(request: Request) {
             cache: "no-store",
         });
 
-        const payload = await response.json().catch(() => ({}));
+        const contentType = response.headers.get("content-type") || "";
+        const payload = contentType.includes("application/json")
+            ? await response.json().catch(() => ({}))
+            : {};
         if (!response.ok) {
             return NextResponse.json(
                 { error: payload?.error || "That Zenad API key was not accepted." },
                 { status: response.status },
+            );
+        }
+        if (payload?.ok !== true || !payload?.key || typeof payload.key.preview !== "string") {
+            console.error("Zenad verify returned an unexpected response", { status: response.status, contentType });
+            return NextResponse.json(
+                { error: "Zenad returned an unexpected response. Check the Zenad API URL in Shoplinea deployment settings." },
+                { status: 502 },
             );
         }
 
