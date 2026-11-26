@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import React, { useEffect } from "react";
 import { usePathname } from "next/navigation";
 
 declare global {
@@ -22,7 +22,17 @@ function removeFormillaElements() {
 
 export function FormillaWidget() {
     const pathname = usePathname();
-    const shouldHide = HIDDEN_ROUTES.some(route => pathname === route || pathname.startsWith(`${route}/`));
+    const [hiddenByModal, setHiddenByModal] = React.useState(false);
+    const shouldHide = hiddenByModal || HIDDEN_ROUTES.some(route => pathname === route || pathname.startsWith(`${route}/`));
+
+    useEffect(() => {
+        const onVisibility = (event: Event) => {
+            const detail = (event as CustomEvent<{ hidden?: boolean }>).detail;
+            setHiddenByModal(detail?.hidden === true);
+        };
+        window.addEventListener("shoplinea:support-widget", onVisibility);
+        return () => window.removeEventListener("shoplinea:support-widget", onVisibility);
+    }, []);
 
     useEffect(() => {
         if (shouldHide) {

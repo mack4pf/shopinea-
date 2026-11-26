@@ -13,6 +13,7 @@ import RefundModal from "@/components/modals/RefundModal";
 import WithdrawalModal from "@/components/modals/WithdrawalModal";
 import AdDepositModal from "@/components/modals/AdDepositModal";
 import { useCurrency } from "@/hooks/useCurrency";
+import { PracticePanel } from "@/components/zenad/practice";
 
 const safeText = (value: unknown) => String(value || "");
 
@@ -110,6 +111,8 @@ export default function WalletPage() {
                     </button>
                 </div>
             </div>
+
+            <PracticePanel variant="wallet" />
 
             {/* Balance Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

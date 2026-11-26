@@ -7,7 +7,7 @@ import { onAuthStateChanged } from "firebase/auth";
 import {
     Package, Plus, Search, ExternalLink, Copy, Megaphone,
     TrendingUp, Loader2, Eye, Palette, LayoutTemplate, Save, ImageIcon, Trash2,
-    Bot, Send, Crown, Clock, Globe
+    Bot, Send, Crown, Clock, Globe, Download
 } from "lucide-react";
 import Image from "next/image";
 import { toast } from "sonner";
@@ -16,7 +16,7 @@ import { getDefaultStock, STORE_LAYOUTS, STORE_TEMPLATES, STORE_THEME_COLORS } f
 import { Modal } from "@/components/ui/modal";
 import { useCurrency } from "@/hooks/useCurrency";
 import { safeNumber } from "@/lib/currency";
-import { makeLegacyStoreSlug, getStorePathUrl, getStoreSubdomainUrl, normalizeStoreSlug } from "@/lib/site";
+import { makeLegacyStoreSlug, getStoreSubdomainUrl, normalizeStoreSlug } from "@/lib/site";
 
 const slugify = (value: unknown) => String(value || "store")
     .toLowerCase()
@@ -159,6 +159,34 @@ export default function ProductsPage() {
     const copyToClipboard = (text: string) => {
         navigator.clipboard.writeText(text);
         toast.success("Link copied to clipboard.");
+    };
+
+    const downloadProductImage = async (product: any) => {
+        const imageUrl = String(product?.image || "");
+        if (!imageUrl) {
+            toast.error("This product has no image to download.");
+            return;
+        }
+
+        try {
+            const response = await fetch(imageUrl, { mode: "cors" });
+            if (!response.ok) throw new Error("Could not download image.");
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            const extension = blob.type.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
+            const safeName = String(product?.name || "product").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "product";
+            link.href = objectUrl;
+            link.download = `${safeName}.${extension}`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(objectUrl);
+            toast.success("Product image downloaded.");
+        } catch {
+            window.open(imageUrl, "_blank", "noopener,noreferrer");
+            toast.info("The image opened in a new tab so you can save it.");
+        }
     };
 
     const saveStoreCustomization = async () => {
@@ -413,7 +441,6 @@ export default function ProductsPage() {
     const activeStore = allStores.find((store: any) => store.id === activeStoreId) || allStores[0];
     const activeStoreSlug = activeStore?.storeSlug || userData?.storeSlug || makeLegacyStoreSlug(user?.uid, activeStore?.storeName || userData?.storeName, "store");
     const activeSubdomainUrl = getStoreSubdomainUrl(activeStoreSlug);
-    const activePathUrl = getStorePathUrl(activeStoreSlug);
     const products = Array.isArray(activeStore?.storeProducts) ? activeStore.storeProducts : [];
     const maxStores = getEffectiveMaxStores(userData);
     const canCreateStore = hasMultiStorePlan(userData) && allStores.length < maxStores;
@@ -468,14 +495,7 @@ export default function ProductsPage() {
                         className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-white/[0.06] border border-white/[0.08] text-zinc-300 hover:bg-white/[0.1] transition-colors"
                     >
                         <Copy className="w-4 h-4" />
-                        Copy Subdomain
-                    </button>
-                    <button
-                        onClick={() => copyToClipboard(activePathUrl)}
-                        className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg bg-white/[0.06] border border-white/[0.08] text-zinc-300 hover:bg-white/[0.1] transition-colors"
-                    >
-                        <Copy className="w-4 h-4" />
-                        Copy Store URL
+                        Copy My Store Website Link
                     </button>
                     <button
                         onClick={() => {
@@ -875,9 +895,16 @@ export default function ProductsPage() {
                                     </div>
 
                                     {/* Actions */}
-                                    <div className="grid grid-cols-3 gap-2">
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                         <button className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-white/[0.04] text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08] transition-colors">
                                             <Megaphone className="w-3.5 h-3.5" /> Promote
+                                        </button>
+                                        <button
+                                            onClick={() => downloadProductImage(product)}
+                                            disabled={!product.image}
+                                            className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-emerald-500/10 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                        >
+                                            <Download className="w-3.5 h-3.5" /> Download
                                         </button>
                                         <button
                                             onClick={() => window.open(activeSubdomainUrl, '_blank')}

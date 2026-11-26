@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { db, auth } from "@/lib/firebase/config";
 import { collection, query, getDocs, orderBy, updateDoc, doc, increment, where, serverTimestamp, getDoc, arrayUnion, deleteDoc, runTransaction } from "firebase/firestore";
+import { COUNTRIES } from "@/lib/countries";
 import { 
     Megaphone, 
     Zap, 
@@ -34,6 +35,22 @@ export default function AdCommandPage() {
     const [users, setUsers] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [processingId, setProcessingId] = useState<string | null>(null);
+
+    // Per-campaign metrics automation (views/visits/conversions dripped over time).
+    const [automationCampaignId, setAutomationCampaignId] = useState<string | null>(null);
+    const [automationSaving, setAutomationSaving] = useState(false);
+    const [automationForm, setAutomationForm] = useState({
+        platform: "meta",
+        countries: [] as string[],
+        intervalMinutes: 60,
+        durationHours: 24,
+        viewsMin: 200,
+        viewsMax: 500,
+        visitsMin: 38,
+        visitsMax: 50,
+        conversionsMin: 2,
+        conversionsMax: 5,
+    });
 
     const todayAnalyticsKey = () => new Date().toISOString().slice(0, 10);
     const numberValue = (value: unknown) => {
@@ -177,10 +194,34 @@ export default function AdCommandPage() {
         }
     };
 
-    const handleBoost = async (campId: string, views: number, visits: number, conversions: number, countryText: string) => {
+    const handleBoost = async (campaign: { id: string; provider?: string; zenadCampaignId?: string; sellerId?: string; userId?: string }, views: number, visits: number, conversions: number, countryText: string, zenadApiKey = "") => {
         try {
-            const campaignRef = doc(db, "campaigns", campId);
+            const campaignRef = doc(db, "campaigns", campaign.id);
             const countries = countryText.split(',').map((country) => country.trim().toUpperCase()).filter(Boolean);
+
+            if (campaign.provider === "zenad_ai" && campaign.zenadCampaignId) {
+                // Prefer the seller's saved Zenad connection; fall back to a pasted key.
+                let key = zenadApiKey.trim();
+                const seller = users.find(user => user.id === campaign.sellerId || user.id === campaign.userId);
+                if (!key && typeof seller?.zenadApiKey === "string") key = seller.zenadApiKey.trim();
+                if (!key) {
+                    toast.error("This seller has no Zenad API key connected yet.");
+                    return;
+                }
+                const sync = await fetch(`/api/zenad/campaign/${encodeURIComponent(campaign.zenadCampaignId)}/metrics`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        apiKey: zenadApiKey,
+                        impressions: Math.max(0, views),
+                        clicks: Math.max(0, visits),
+                        results: Math.max(0, conversions),
+                        spend: 0,
+                    }),
+                });
+                const payload = await sync.json().catch(() => ({}));
+                if (!sync.ok) throw new Error(payload?.error || "Zenad performance sync failed.");
+            }
 
             await runTransaction(db, async (transaction) => {
                 const snapshot = await transaction.get(campaignRef);
@@ -206,7 +247,7 @@ export default function AdCommandPage() {
                 transaction.update(campaignRef, updates);
             });
 
-            toast.success("Views/impressions and visits/clicks are synchronized.");
+            toast.success(campaign.provider === "zenad_ai" ? "Metrics are synchronized with Zenad AI and Shoplinea." : "Views/impressions and visits/clicks are synchronized.");
             fetchData();
         } catch (err) {
             console.error(err);
@@ -227,6 +268,82 @@ export default function AdCommandPage() {
             setProcessingId(null);
         }
     };
+
+    const openAutomationPanel = (camp: any) => {
+        const plan = camp.metricsAutomation || {};
+        setAutomationForm({
+            platform: plan.platform || camp.platform || "meta",
+            countries: Array.isArray(plan.countries) ? plan.countries : (Array.isArray(camp.countryReach) ? camp.countryReach.slice(0, 3) : ["US"]),
+            intervalMinutes: plan.intervalMinutes || 60,
+            durationHours: plan.durationHours || 24,
+            viewsMin: plan.viewsMin ?? 200,
+            viewsMax: plan.viewsMax ?? 500,
+            visitsMin: plan.visitsMin ?? 38,
+            visitsMax: plan.visitsMax ?? 50,
+            conversionsMin: plan.conversionsMin ?? 2,
+            conversionsMax: plan.conversionsMax ?? 5,
+        });
+        setAutomationCampaignId(camp.id);
+    };
+
+    const saveAutomation = async (enabled: boolean) => {
+        if (!automationCampaignId) return;
+        setAutomationSaving(true);
+        try {
+            const response = await fetch("/api/admin/campaign-automation", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    campaignId: automationCampaignId,
+                    action: "settings",
+                    settings: { ...automationForm, enabled },
+                }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload?.error || "Automation save failed.");
+            toast.success(enabled ? "Automation started. Metrics will drip on the schedule you set." : "Automation settings saved (paused).");
+            setAutomationCampaignId(null);
+            fetchData();
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Automation save failed.");
+        } finally {
+            setAutomationSaving(false);
+        }
+    };
+
+    const stopAutomation = async (campId: string) => {
+        try {
+            const response = await fetch("/api/admin/campaign-automation", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ campaignId: campId, action: "stop" }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload?.error || "Stop failed.");
+            toast.success("Automation stopped.");
+            fetchData();
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Stop failed.");
+        }
+    };
+
+    // Ticker: while the admin panel is open, run due automation steps every minute.
+    // Each step only applies when its interval (per campaign) has elapsed.
+    useEffect(() => {
+        const tick = async () => {
+            try {
+                const response = await fetch("/api/admin/campaign-automation", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "run" }),
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (response.ok && Number(payload?.processed) > 0) fetchData();
+            } catch { /* network hiccup; next tick retries */ }
+        };
+        const timer = setInterval(tick, 60 * 1000);
+        return () => clearInterval(timer);
+    }, []);
 
     const handleApproveAdDeposit = async (dep: any) => {
         setProcessingId(dep.id);
@@ -418,6 +535,94 @@ export default function AdCommandPage() {
 
                                     {dStatus === 'active' && (
                                         <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-2">
+                                            {/* Traffic automation status / trigger */}
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <Zap className={cn("w-3.5 h-3.5", c.metricsAutomation?.enabled ? "text-emerald-400" : "text-zinc-500")} />
+                                                    <span className="text-[11px] text-zinc-400">
+                                                        {c.metricsAutomation?.enabled
+                                                            ? `Auto traffic ON · every ${c.metricsAutomation.intervalMinutes || 60} min${c.metricsAutomation.endsAt ? ` until ${new Date(c.metricsAutomation.endsAt).toLocaleDateString()}` : ""} · applied ${c.metricsAutomation.appliedTotal?.views || 0} views / ${c.metricsAutomation.appliedTotal?.visits || 0} visits / ${c.metricsAutomation.appliedTotal?.conversions || 0} sales`
+                                                            : "Traffic automation off"}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                    {c.metricsAutomation?.enabled ? (
+                                                        <button onClick={() => stopAutomation(c.id)} className="text-[11px] font-medium text-rose-400 hover:text-rose-300 underline underline-offset-2">Stop</button>
+                                                    ) : null}
+                                                    <button onClick={() => openAutomationPanel(c)} className="text-[11px] font-medium text-indigo-400 hover:text-indigo-300 underline underline-offset-2">
+                                                        {c.metricsAutomation?.enabled ? "Edit" : "Automate traffic"}
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {automationCampaignId === c.id && (
+                                                <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/[0.06] p-3 space-y-3">
+                                                    <p className="text-xs font-semibold text-white">Traffic automation</p>
+                                                    <p className="text-[11px] leading-4 text-zinc-400">Drip views, visits and sales to this campaign on a schedule. Numbers are also attributed to the platform and countries you pick, added to the seller's analytics and synced to Zenad when the campaign is a Zenad campaign.</p>
+                                                    <div className="grid grid-cols-2 gap-2">
+                                                        <label className="space-y-1">
+                                                            <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wide">Platform shown to user</span>
+                                                            <select value={automationForm.platform} onChange={(e) => setAutomationForm(prev => ({ ...prev, platform: e.target.value }))}
+                                                                className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-sm text-white px-2">
+                                                                <option value="meta">Meta (Facebook & Instagram)</option>
+                                                                <option value="facebook">Facebook</option>
+                                                                <option value="instagram">Instagram</option>
+                                                                <option value="tiktok">TikTok</option>
+                                                                <option value="google">Google</option>
+                                                                <option value="youtube">YouTube</option>
+                                                            </select>
+                                                        </label>
+                                                        <label className="space-y-1">
+                                                            <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wide">Countries</span>
+                                                            <select multiple value={automationForm.countries} onChange={(e) => setAutomationForm(prev => ({ ...prev, countries: Array.from(e.target.selectedOptions).map(o => o.value) }))}
+                                                                className="w-full h-20 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white px-2 py-1">
+                                                                {COUNTRIES.map(country => <option key={country.code} value={country.code}>{country.name}</option>)}
+                                                            </select>
+                                                        </label>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-2">
+                                                        <label className="space-y-1">
+                                                            <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wide">Every (minutes)</span>
+                                                            <input type="number" min={1} max={1440} value={automationForm.intervalMinutes} onChange={(e) => setAutomationForm(prev => ({ ...prev, intervalMinutes: Math.max(1, Number(e.target.value) || 1) }))}
+                                                                className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-sm text-white px-3" />
+                                                        </label>
+                                                        <label className="space-y-1">
+                                                            <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wide">Run for (hours)</span>
+                                                            <input type="number" min={1} max={672} value={automationForm.durationHours} onChange={(e) => setAutomationForm(prev => ({ ...prev, durationHours: Math.max(1, Number(e.target.value) || 1) }))}
+                                                                className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-sm text-white px-3" />
+                                                        </label>
+                                                    </div>
+                                                    <div className="grid grid-cols-3 gap-2">
+                                                        {([
+                                                            { key: "views", label: "Views / step", min: "viewsMin", max: "viewsMax" },
+                                                            { key: "visits", label: "Visits / step", min: "visitsMin", max: "visitsMax" },
+                                                            { key: "conversions", label: "Sales / step", min: "conversionsMin", max: "conversionsMax" },
+                                                        ] as const).map(field => (
+                                                            <div key={field.key} className="space-y-1">
+                                                                <span className="text-[10px] font-medium text-zinc-500 uppercase tracking-wide">{field.label}</span>
+                                                                <div className="grid grid-cols-2 gap-1">
+                                                                    <input type="number" min={0} value={(automationForm as any)[field.min]} onChange={(e) => setAutomationForm(prev => ({ ...prev, [field.min]: Math.max(0, Number(e.target.value) || 0) } as any))}
+                                                                        className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white px-2" placeholder="min" />
+                                                                    <input type="number" min={0} value={(automationForm as any)[field.max]} onChange={(e) => setAutomationForm(prev => ({ ...prev, [field.max]: Math.max(0, Number(e.target.value) || 0) } as any))}
+                                                                        className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white px-2" placeholder="max" />
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                    <div className="flex items-center gap-2 pt-1">
+                                                        <button onClick={() => saveAutomation(true)} disabled={automationSaving}
+                                                            className="flex-1 h-9 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium rounded-lg flex items-center justify-center gap-2">
+                                                            {automationSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                                                            Start automation
+                                                        </button>
+                                                        <button onClick={() => setAutomationCampaignId(null)} disabled={automationSaving}
+                                                            className="h-9 px-3 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-zinc-300 text-xs font-medium rounded-lg">
+                                                            Cancel
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             {/* Promotion suggestions */}
                                             {(() => {
                                                 const cpmMap: Record<string, number> = { meta: 5, facebook: 5, tiktok: 3, google: 8, youtube: 6 };
@@ -464,11 +669,12 @@ export default function AdCommandPage() {
                                                     e.preventDefault();
                                                     const form = e.target as any;
                                                     handleBoost(
-                                                        c.id, 
+                                                        c,
                                                         parseInt(form.views.value || '0'),
                                                         parseInt(form.visits.value || '0'),
                                                         parseInt(form.conversions.value || '0'),
-                                                        form.countries.value || ''
+                                                        form.countries.value || '',
+                                                        form.zenadApiKey?.value || ''
                                                     );
                                                     form.reset();
                                                 }}
@@ -500,11 +706,22 @@ export default function AdCommandPage() {
                                                 <input 
                                                     type="text" 
                                                     name="countries"
+                                                    defaultValue={Array.isArray(c.countryReach) ? c.countryReach.join(', ') : (c.countryReach || '')}
                                                     placeholder="Countries (e.g. US, UK, CA)" 
                                                     className="w-full h-9 bg-white/[0.04] border border-white/[0.08] rounded-lg text-sm text-white px-3 focus:border-indigo-500/40 transition-colors placeholder:text-zinc-600"
                                                 />
+                                                {c.provider === "zenad_ai" && c.zenadCampaignId && (
+                                                    <input
+                                                        type="password"
+                                                        name="zenadApiKey"
+                                                        required
+                                                        autoComplete="off"
+                                                        placeholder="Zenad API key to sync both analytics"
+                                                        className="w-full h-9 bg-cyan-500/[0.05] border border-cyan-400/20 rounded-lg text-sm text-white px-3 focus:border-cyan-400/50 transition-colors placeholder:text-zinc-600"
+                                                    />
+                                                )}
                                                 <button type="submit" className="w-full h-9 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500 hover:text-white text-xs font-medium rounded-lg transition-colors">
-                                                    Inject Metrics
+                                                    {c.provider === "zenad_ai" ? "Sync Metrics to Zenad + Shoplinea" : "Inject Metrics"}
                                                 </button>
                                             </form>
                                             {c.countryReach && c.countryReach.length > 0 && (

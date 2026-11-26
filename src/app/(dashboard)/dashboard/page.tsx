@@ -15,6 +15,7 @@ import { useCurrency } from "@/hooks/useCurrency";
 import { formatNumber, formatPercent } from "@/lib/currency";
 import { allStoresForAnalytics, analyticsNumber, orderBelongsToAnalyticsStore, storeTotalsForAnalytics } from "@/lib/store-analytics";
 import { getStoreSubdomainUrl, makeLegacyStoreSlug, normalizeStoreSlug } from "@/lib/site";
+import { PracticeBadge, loadPracticeOrders, loadZenadTraffic, usePracticeVisibility, usePracticeVisible } from "@/components/zenad/practice";
 
 const numeric = analyticsNumber;
 const firstName = (value: unknown) => {
@@ -61,8 +62,14 @@ export default function ResellerHome() {
     const [loading, setLoading] = useState(true);
     const [stats, setStats] = useState({ revenueToday: 0, ordersToday: 0, visitorsToday: 0, totalOrders: 0, totalVisitors: 0 });
     const [recentOrders, setRecentOrders] = useState<any[]>([]);
+    const [practiceCount, setPracticeCount] = useState(0);
     const [storeBreakdown, setStoreBreakdown] = useState<any[]>([]);
     const currency = useCurrency(userData);
+    // Re-runs the load below when the admin flips the practice show/hide switch, so practice
+    // orders and traffic disappear (or come back) from this page without a manual refresh.
+    const [practiceTick, setPracticeTick] = useState(0);
+    usePracticeVisibility(() => setPracticeTick((t) => t + 1));
+    const practiceVisible = usePracticeVisible();
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -79,8 +86,10 @@ export default function ResellerHome() {
                 const storeTotals = storeTotalsForAnalytics(data);
                 // "Today" must only count today's tracked visits — no falling back to
                 // all-time totals, otherwise this card silently shows the all-time number.
-                const visitorsToday = storeTotals.visitsToday;
-                const totalVisitors = storeTotals.visits || storeTotals.views;
+                // Practice mode (development only): practice orders and traffic added in Zenad AI are included.
+                const [practiceOrders, zenad] = await Promise.all([loadPracticeOrders(firebaseUser.uid), loadZenadTraffic(firebaseUser.uid)]);
+                const visitorsToday = storeTotals.visitsToday + zenad.visitsToday;
+                const totalVisitors = (storeTotals.visits || storeTotals.views) + (zenad.visits || zenad.views);
 
                 const today = new Date();
                 today.setHours(0, 0, 0, 0);
@@ -88,18 +97,28 @@ export default function ResellerHome() {
                 const snap = await getDocs(q);
                 let rev = 0;
                 snap.docs.forEach(d => rev += numeric(d.data().resellPrice));
+                const practiceToday = practiceOrders.filter((o: any) => (o.createdAt?.seconds || 0) * 1000 >= today.getTime());
+                practiceToday.forEach((o: any) => rev += numeric(o.resellPrice));
 
                 const allOrdersQ = query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid));
                 const allOrdersSnap = await getDocs(allOrdersQ);
-                const allOrders = allOrdersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-                const totalOrders = numeric(data?.stats?.orders) || allOrdersSnap.size || snap.size;
+                const allOrders = [...allOrdersSnap.docs.map(d => ({ id: d.id, ...d.data() })), ...practiceOrders];
+                const totalOrders = allOrdersSnap.size + practiceOrders.length;
+                setPracticeCount(practiceOrders.length);
 
-                setStats({ revenueToday: rev, ordersToday: snap.size, visitorsToday, totalOrders, totalVisitors });
+                setStats({ revenueToday: rev, ordersToday: snap.size + practiceToday.length, visitorsToday, totalOrders, totalVisitors });
                 setStoreBreakdown(buildStoreBreakdown(data, allOrders));
 
                 const recentQ = query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid), orderBy("createdAt", "desc"), limit(5));
-                const recentSnap = await getDocs(recentQ);
-                setRecentOrders(recentSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+                let recentSnap;
+                try {
+                    recentSnap = await getDocs(recentQ);
+                } catch (indexError) {
+                    console.warn("Falling back to an unindexed recent-orders read:", indexError);
+                    recentSnap = await getDocs(query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid)));
+                }
+                const toMillis = (value: any) => value?.toMillis ? value.toMillis() : value?.seconds ? value.seconds * 1000 : Date.parse(value || 0) || 0;
+                setRecentOrders([...recentSnap.docs.map(d => ({ id: d.id, ...d.data() } as any)), ...practiceOrders].sort((a: any, b: any) => toMillis(b.createdAt) - toMillis(a.createdAt)).slice(0, 5));
                 }
             } catch (error) {
                 console.error("Dashboard overview failed to load:", error);
@@ -112,7 +131,7 @@ export default function ResellerHome() {
             }
         });
         return () => unsubscribe();
-    }, []);
+    }, [practiceTick]); // practiceTick: re-load when the admin shows/hides practice data
 
     if (loading) return (
         <div className="h-[80vh] flex items-center justify-center">
@@ -146,6 +165,7 @@ export default function ResellerHome() {
                         Good day, {firstName(userData?.displayName)}
                     </h1>
                     <p className="text-sm text-zinc-500 mt-0.5">Here&apos;s what&apos;s happening with your store today.</p>
+                    {practiceVisible && practiceCount > 0 && <p className="text-xs text-zinc-500 mt-1">Includes {practiceCount.toLocaleString()} practice orders and traffic from Zenad AI<PracticeBadge show /></p>}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -412,7 +432,7 @@ export default function ResellerHome() {
                                             <ShoppingCart className="w-3.5 h-3.5 text-blue-400" />
                                         </div>
                                         <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-semibold text-zinc-200 truncate">#{o.id.slice(0, 8)}</p>
+                                            <p className="text-xs font-semibold text-zinc-200 truncate">#{o.id.replace(/^practice_/, "").slice(0, 8)}<PracticeBadge show={o.practice} /></p>
                                             <p className="text-[11px] text-zinc-600">{o.customerName || 'Customer'}</p>
                                         </div>
                                         <p className="text-xs font-semibold text-white shrink-0">{currency.money(o.resellPrice || 0)}</p>

@@ -28,6 +28,7 @@ import {
 import { Line, Doughnut, Bar } from "react-chartjs-2";
 import { useCurrency } from "@/hooks/useCurrency";
 import { getStoreSubdomainUrl } from "@/lib/site";
+import Link from "next/link";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Tooltip, Legend, Filler);
 
@@ -442,6 +443,21 @@ export default function AdsPage() {
                     </button>
                 </div>
             </div>
+
+            {/* Zenad AI: create ads that Zenad AI writes and runs (separate page) */}
+            <Link href="/dashboard/ads/zenad"
+                className="group flex flex-col gap-4 overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-slate-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900/60 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+                <div className="flex items-start gap-4">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900"><Sparkles className="h-5 w-5" /></span>
+                    <div>
+                        <p className="text-base font-semibold text-slate-900 dark:text-white">Create ads with Zenad AI</p>
+                        <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">Zenad AI writes your ads, runs them on Facebook, Instagram, TikTok, YouTube, Google and Snapchat, and reports every view, visit and sale.</p>
+                    </div>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-900 transition group-hover:bg-slate-100 dark:border-slate-600 dark:text-white dark:group-hover:bg-slate-800 sm:self-auto">
+                    Open Zenad AI <ArrowUpRight className="h-4 w-4" />
+                </span>
+            </Link>
 
             {/* Platform cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

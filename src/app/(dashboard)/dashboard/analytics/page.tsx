@@ -6,7 +6,7 @@ import { collection, query, where, getDocs, doc, getDoc, orderBy } from "firebas
 import { onAuthStateChanged } from "firebase/auth";
 import {
     TrendingUp, Target, Zap, Users, ShoppingCart, Loader2,
-    Eye, DollarSign, Package, ArrowRight
+    Eye, DollarSign, Package, ArrowRight, MapPin
 } from "lucide-react";
 import {
     Chart as ChartJS, CategoryScale, LinearScale, BarElement,
@@ -17,6 +17,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { useCurrency } from "@/hooks/useCurrency";
 import { formatNumber, formatPercent } from "@/lib/currency";
+import { PracticeBadge, loadPracticeOrders, loadZenadTraffic, usePracticeVisibility, usePracticeVisible } from "@/components/zenad/practice";
 import { allStoresForAnalytics, analyticsNumber, orderBelongsToAnalyticsStore, storeTotalsForAnalytics } from "@/lib/store-analytics";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend, PointElement, LineElement, ArcElement, Filler);
@@ -143,6 +144,8 @@ function computeChartData(orders: any[], timeframe: string): { labels: string[];
 export default function AnalyticsPage() {
     const [user, setUser] = useState<any>(null);
     const [userData, setUserData] = useState<any>(null);
+    const [zenadShown, setZenadShown] = useState(false);
+    const [practiceCount, setPracticeCount] = useState(0); // practice orders from Zenad AI included below (development only)
     const [loading, setLoading] = useState(true);
     const [timeframe, setTimeframe] = useState("7D");
     const [rawOrders, setRawOrders] = useState<any[]>([]);
@@ -153,6 +156,8 @@ export default function AnalyticsPage() {
         totalVisits: 0, visitsToday: 0, conversionRate: 0, avgOrderValue: 0,
         topProducts: [] as any[],
         topCountry: "No traffic yet",
+        topState: "No state yet",
+        topCity: "No city yet",
         topTrafficSource: "Direct",
         estimatedProfit: 0,
         adSpend: 0,
@@ -165,6 +170,10 @@ export default function AnalyticsPage() {
 
     const chartData = computeChartData(rawOrders, timeframe);
     const currency = useCurrency(userData);
+    // Re-runs the load below when the admin flips the practice show/hide switch.
+    const [practiceTick, setPracticeTick] = useState(0);
+    usePracticeVisibility(() => setPracticeTick((t) => t + 1));
+    const practiceVisible = usePracticeVisible();
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -180,17 +189,30 @@ export default function AnalyticsPage() {
                         where("resellerId", "==", firebaseUser.uid),
                         orderBy("createdAt", "desc")
                     );
-                    const ordersSnap = await getDocs(ordersQuery);
-                    const orders = ordersSnap.docs.map(d => ({ id: d.id, ...d.data() } as any));
+                    let ordersSnap;
+                    try {
+                        ordersSnap = await getDocs(ordersQuery);
+                    } catch (indexError) {
+                        console.warn("Falling back to an unindexed analytics orders read:", indexError);
+                        ordersSnap = await getDocs(query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid)));
+                    }
+                    // Practice mode (development only): practice orders and Zenad AI traffic count in these numbers,
+                    // and the page says so under its title. Real wallet and payouts are not affected.
+                    const practiceOrders = await loadPracticeOrders(firebaseUser.uid);
+                    setPracticeCount(practiceOrders.length);
+                    const orders = [...ordersSnap.docs.map(d => ({ id: d.id, ...d.data() } as any)), ...practiceOrders]
+                        .sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+                    const zenad = await loadZenadTraffic(firebaseUser.uid); // views/visits/spend added in Zenad AI (development only)
                     setRawOrders(orders);
                     setStoreBreakdown(buildStoreBreakdown(uData, orders));
 
                     const totalRev = orders.reduce((acc, curr) => acc + numeric(curr.resellPrice), 0);
                     const storeTotals = storeTotalsForAnalytics(uData);
-                    const impressions = storeTotals.views;
-                    const visits = storeTotals.visits;
+                    setZenadShown(zenad.views + zenad.visits > 0);
+                    const impressions = storeTotals.views + zenad.views;
+                    const visits = storeTotals.visits + zenad.visits;
                     // Today's count only — don't fall back to the all-time total.
-                    const visitsToday = storeTotals.visitsToday;
+                    const visitsToday = storeTotals.visitsToday + zenad.visitsToday;
                     const convRate = getConversionRate(uData, orders.length, visits, impressions);
                     const avgVal = orders.length > 0 ? totalRev / orders.length : 0;
                     const yesterday = new Date();
@@ -202,7 +224,7 @@ export default function AnalyticsPage() {
                     });
                     const yesterdayRevenue = yesterdayOrders.reduce((sum, order) => sum + numeric(order.resellPrice), 0);
                     const estimatedProfit = orders.reduce((sum, order) => sum + numeric(order.resellerProfit || (numeric(order.resellPrice) - numeric(order.initialPrice))), 0);
-                    const adSpend = numeric(uData?.adSpend || uData?.adStats?.spent || uData?.adsSpent || uData?.walletStats?.adSpend);
+                    const adSpend = numeric(uData?.adSpend || uData?.adStats?.spent || uData?.adsSpent || uData?.walletStats?.adSpend) + zenad.spend;
 
                     const productMap: Record<string, { sales: number, revenue: number }> = {};
                     orders.forEach(order => {
@@ -227,6 +249,16 @@ export default function AnalyticsPage() {
                         sourceMap[source] = (sourceMap[source] || 0) + 1;
                     });
                     const topCountry = Object.entries(countryMap).sort((a, b) => b[1] - a[1])[0]?.[0] || "No traffic yet";
+                    const stateMap: Record<string, number> = {};
+                    const cityMap: Record<string, number> = {};
+                    orders.forEach((order: any) => {
+                        const state = safeText(order.customerState || order.state, "");
+                        const city = safeText(order.customerCity || order.city, "");
+                        if (state) stateMap[state] = (stateMap[state] || 0) + 1;
+                        if (city) cityMap[city] = (cityMap[city] || 0) + 1;
+                    });
+                    const topState = Object.entries(stateMap).sort((a, b) => b[1] - a[1])[0]?.[0] || "No state yet";
+                    const topCity = Object.entries(cityMap).sort((a, b) => b[1] - a[1])[0]?.[0] || "No city yet";
                     const topTrafficSource = Object.entries(sourceMap).sort((a, b) => b[1] - a[1])[0]?.[0] || "Direct";
                     const bestStoreProduct = topProds[0]?.name || "No product yet";
 
@@ -235,7 +267,7 @@ export default function AnalyticsPage() {
                         totalImpressions: impressions, totalVisits: visits, visitsToday, conversionRate: convRate,
                         avgOrderValue: avgVal,
                         topProducts: topProds, categoryDistribution: catMap,
-                        topCountry, topTrafficSource, estimatedProfit, adSpend, yesterdayRevenue, yesterdayOrders: yesterdayOrders.length, bestStoreProduct,
+                        topCountry, topState, topCity, topTrafficSource, estimatedProfit, adSpend, yesterdayRevenue, yesterdayOrders: yesterdayOrders.length, bestStoreProduct,
                         recentOrders: orders.slice(0, 5)
                     });
                 } catch (e) {
@@ -245,7 +277,7 @@ export default function AnalyticsPage() {
             setLoading(false);
         });
         return () => unsubscribe();
-    }, []);
+    }, [practiceTick]); // practiceTick: re-load when the admin shows/hides practice data
 
     const chartOptions: any = {
         responsive: true,
@@ -308,6 +340,7 @@ export default function AnalyticsPage() {
                 <div>
                     <h1 className="text-2xl font-bold text-white">Analytics</h1>
                     <p className="text-sm text-zinc-500 mt-1">Track your store performance and sales data.</p>
+                    {practiceVisible && (practiceCount > 0 || zenadShown) && <p className="text-xs text-zinc-500 mt-1">Includes {practiceCount.toLocaleString()} practice orders and traffic from Zenad AI<PracticeBadge show /></p>}
                 </div>
                 <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.06] rounded-lg p-1">
                     {['1H', '4H', '7D', '30D', 'All'].map(t => (
@@ -385,8 +418,8 @@ export default function AnalyticsPage() {
                     { label: "Best Product", value: stats.bestStoreProduct, sub: "Top revenue item", icon: Package },
                     { label: "Ad Spend vs Sales", value: `${currency.money(stats.adSpend)} / ${currency.money(stats.totalRevenue)}`, sub: "Spend compared to revenue", icon: Zap },
                     { label: "Profit Estimate", value: currency.money(stats.estimatedProfit), sub: "Revenue minus supplier cost", icon: DollarSign },
-                    { label: "Top Country", value: stats.topCountry, sub: "Best converting market", icon: Users },
-                    { label: "Traffic Source", value: stats.topTrafficSource, sub: "Leading source", icon: Target },
+                    { label: "Top Country", value: stats.topCountry, sub: "Best converting market", icon: Users },                        { label: "Top State", value: stats.topState, sub: "Leading state or province", icon: MapPin },
+                        { label: "Top City", value: stats.topCity, sub: "Leading buyer city", icon: MapPin },                    { label: "Traffic Source", value: stats.topTrafficSource, sub: "Leading source", icon: Target },
                     { label: "Yesterday", value: `${currency.money(stats.yesterdayRevenue)}`, sub: `${stats.yesterdayOrders} orders`, icon: TrendingUp },
                 ].map((item) => (
                     <div key={item.label} className="rounded-xl border border-white/[0.06] bg-white/[0.03] p-4">
@@ -587,7 +620,7 @@ export default function AnalyticsPage() {
                                             <ShoppingCart className="w-3.5 h-3.5 text-zinc-500" />
                                         </div>
                                         <div className="min-w-0">
-                                            <p className="text-sm font-medium text-zinc-200">#{orderId.slice(-6).toUpperCase()}</p>
+                                            <p className="text-sm font-medium text-zinc-200">#{orderId.slice(-6).toUpperCase()}<PracticeBadge show={o.practice} /></p>
                                             <p className="text-xs text-zinc-500 truncate max-w-[160px]">{productName}</p>
                                         </div>
                                     </div>

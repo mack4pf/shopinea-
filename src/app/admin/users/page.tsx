@@ -223,6 +223,46 @@ export default function UserMatrixPage() {
     const [paymentOverrides, setPaymentOverrides] = useState(emptyPaymentOverrides());
     const [savingPaymentOverrides, setSavingPaymentOverrides] = useState(false);
 
+    // Role Management
+    const [roleSaving, setRoleSaving] = useState(false);
+    const [roleSwitchTarget, setRoleSwitchTarget] = useState<string | null>(null);
+    const [roleChangeInput, setRoleChangeInput] = useState("reseller");
+    const changeUserRole = async (userId: string, nextRole: string) => {
+        if (roleSaving) return;
+        const roleLabel = nextRole === "reseller" ? "reseller" : "supplier";
+        if (!confirm(`Are you sure you want to change this user's role to ${roleLabel.toUpperCase()}? Their dashboard will update the next time they sign in.`)) return;
+        setRoleSaving(true);
+        setRoleSwitchTarget(userId);
+        try {
+            const updates: Record<string, any> = {
+                role: nextRole,
+                updatedAt: new Date().toISOString(),
+            };
+            // Clear supplier-specific application state when switching away from supplier.
+            if (nextRole === "reseller") {
+                updates.status = "";
+                // Make sure the converted user gets a usable storefront slug.
+                const userDoc = await getDoc(doc(db, "users", userId));
+                const current = userDoc.exists() ? userDoc.data() : {};
+                if (!current?.storeSlug) {
+                    const { makeLegacyStoreSlug } = await import("@/lib/site");
+                    updates.storeSlug = makeLegacyStoreSlug(userId, current?.storeName || current?.displayName, "store");
+                }
+            }
+            await updateDoc(doc(db, "users", userId), updates);
+            const updated = { ...selectedUser, ...updates };
+            setSelectedUser((prev: any) => prev && prev.id === userId ? { ...prev, ...updates } : prev);
+            setUsers(prev => prev.map(user => user.id === userId ? { ...user, ...updates } : user));
+            toast.success(`User is now a ${roleLabel}.`);
+        } catch (err) {
+            console.error(err);
+            toast.error("Failed to update user role.");
+        } finally {
+            setRoleSaving(false);
+            setRoleSwitchTarget(null);
+        }
+    };
+
     // Sales Simulator
     const [simLocations, setSimLocations] = useState<{ country: string; count: string }[]>([{ country: "United States", count: "10" }]);
     const [selectedSimProducts, setSelectedSimProducts] = useState<string[]>([]);
@@ -1514,6 +1554,56 @@ export default function UserMatrixPage() {
                                         <p className="text-sm font-medium text-zinc-200 truncate">{field.value}</p>
                                     </div>
                                 ))}
+                            </div>
+                        </div>
+
+                        {/* Role Management */}
+                        <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.05] p-5 space-y-4">
+                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="flex items-center gap-2">
+                                    <ShieldCheck className="w-4 h-4 text-indigo-300" />
+                                    <h3 className="text-sm font-semibold text-white">Account Role</h3>
+                                </div>
+                                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-200">
+                                    Current: {(selectedUser.role || "reseller").charAt(0).toUpperCase() + (selectedUser.role || "reseller").slice(1)}
+                                </span>
+                            </div>
+                            <p className="text-xs text-zinc-500">
+                                Switch this user between supplier and reseller. Their dashboard updates the next time they sign in. Balances, stores, and products are kept.
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2">
+                                <select
+                                    value={selectedUser.role === "supplier" ? "supplier" : "reseller"}
+                                    onChange={(event) => setRoleChangeInput(event.target.value)}
+                                    className="w-full h-10 rounded-lg border border-white/[0.08] bg-white/[0.04] text-white text-sm px-3 outline-none focus:border-indigo-500/40 disabled:opacity-60"
+                                    disabled={roleSaving}
+                                >
+                                    <option value="reseller" className="bg-zinc-900">Reseller</option>
+                                    <option value="supplier" className="bg-zinc-900">Supplier</option>
+                                </select>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if ((selectedUser.role || "reseller") === roleChangeInput) {
+                                            toast.info(`User is already a ${roleChangeInput}.`);
+                                            return;
+                                        }
+                                        changeUserRole(selectedUser.id, roleChangeInput);
+                                    }}
+                                    disabled={roleSaving && roleSwitchTarget === selectedUser.id}
+                                    className="h-10 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-2"
+                                >
+                                    {roleSaving && roleSwitchTarget === selectedUser.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                                    Change Role
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => changeUserRole(selectedUser.id, selectedUser.role === "supplier" ? "reseller" : "supplier")}
+                                    disabled={roleSaving || roleSwitchTarget === selectedUser.id}
+                                    className="h-10 px-4 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-white text-xs font-bold disabled:opacity-60"
+                                >
+                                    {roleSaving && roleSwitchTarget === selectedUser.id ? "..." : selectedUser.role === "supplier" ? "Convert to Reseller" : "Convert to Supplier"}
+                                </button>
                             </div>
                         </div>
 

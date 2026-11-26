@@ -48,8 +48,17 @@ export default function EscrowOpsPage() {
     const fetchData = async () => {
         try {
             // Fetch Orders (only shipped ones for release)
-            const ordersSnap = await getDocs(query(collection(db, "orders"), where("status", "==", "shipped"), orderBy("createdAt", "desc")));
-            setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+            const ordersSnap = await getDocs(query(collection(db, "orders"), where("status", "==", "shipped"), orderBy("createdAt", "desc"))).catch(() => null);
+            const realOrders = ordersSnap ? ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), practice: false })) : [];
+            const practiceSnap = await getDocs(query(collection(db, "practiceOrders"))).catch(() => null);
+            const practiceOrders: any[] = practiceSnap
+                ? practiceSnap.docs.map(doc => ({ id: doc.id, ...doc.data(), practice: true })).filter((order: any) => ["paid_to_site", "shipped"].includes(order.status))
+                : [];
+            setOrders((([...realOrders, ...practiceOrders] as any[])).sort((a: any, b: any) => {
+                const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : a.createdAt?.seconds ? a.createdAt.seconds * 1000 : 0;
+                const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : b.createdAt?.seconds ? b.createdAt.seconds * 1000 : 0;
+                return bm - am;
+            }));
 
             // Fetch Payout Requests
             const payoutSnap = await getDocs(query(collection(db, "payouts"), orderBy("createdAt", "desc")));
@@ -115,7 +124,7 @@ export default function EscrowOpsPage() {
                 totalProfit += (order.resellerProfit || 0);
 
                 // Update Order Status
-                batch.update(doc(db, "orders", id), {
+                batch.update(doc(db, order.practice ? "practiceOrders" : "orders", id), {
                     status: "delivered",
                     releasedAt: serverTimestamp()
                 });

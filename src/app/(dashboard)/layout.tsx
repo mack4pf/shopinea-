@@ -17,6 +17,8 @@ import { cn } from "@/lib/utils";
 import { getCurrencySymbol } from "@/lib/currency";
 import { ThemeToggle } from "@/components/shared/ThemeToggle";
 import { logUserActivity } from "@/lib/activity";
+import ZenadAutoSync from "@/components/zenad/ZenadAutoSync";
+import { PracticeBanner } from "@/components/zenad/practice";
 
 const safeText = (value: unknown, fallback = "") => {
     const text = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
@@ -331,6 +333,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 {/* Content */}
                 <main className="flex-1 overflow-y-auto no-scrollbar">
                     <div className="dashboard-content p-4 md:p-8 max-w-[1400px] mx-auto">
+                        <ZenadAutoSync />
+                        <PracticeBanner />
                         {children}
                     </div>
                 </main>

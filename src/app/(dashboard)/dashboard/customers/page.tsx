@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { auth, db } from "@/lib/firebase/config";
 import { collection, query, where, getDocs, doc, getDoc } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
+import { PracticeBadge, loadPracticeOrders, usePracticeVisibility, usePracticeVisible } from "@/components/zenad/practice";
 import { Users, Search, Mail, MapPin, BadgeCheck, TrendingUp, Loader2, Calendar, Globe } from "lucide-react";
 import { useCurrency } from "@/hooks/useCurrency";
 
@@ -35,6 +36,10 @@ export default function CustomersPage() {
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
     const currency = useCurrency(userData);
+    // Re-runs the load below when the admin flips the practice show/hide switch.
+    const [practiceTick, setPracticeTick] = useState(0);
+    usePracticeVisibility(() => setPracticeTick((t) => t + 1));
+    const practiceVisible = usePracticeVisible();
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -46,12 +51,13 @@ export default function CustomersPage() {
 
                     const ordersQuery = query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid));
                     const ordersSnap = await getDocs(ordersQuery);
-                    const orders = ordersSnap.docs.map(doc => doc.data());
+                    // Practice orders from Zenad AI join in; their customers carry the Practice tag.
+                    const orders = [...ordersSnap.docs.map(doc => doc.data()), ...(await loadPracticeOrders(firebaseUser.uid))];
 
                     const customerMap: Record<string, any> = {};
                     orders.forEach(o => {
                         // Key by name (trimmed lower) — each unique buyer name is its own customer
-                        const key = (o.customerId || o.customerEmail || `${o.customerName || 'Guest'}-${o.customerCity || ''}-${o.customerCountry || ''}`)
+                        const key = (o.customerEmail || (o.customerId && o.customerId !== "guest" ? o.customerId : null) || `${customerDisplayName(o)}-${o.customerCity || ''}-${o.customerCountry || ''}`)
                             .toString()
                             .trim()
                             .toLowerCase();
@@ -64,14 +70,17 @@ export default function CustomersPage() {
                                 city: o.customerCity || null,
                                 country: o.customerCountry || null,
                                 totalSpent: 0, orderCount: 0, lastOrder: o.createdAt,
-                                isVerified: o.status === 'delivered' || o.status === 'shipped'
+                                isVerified: o.status === 'delivered' || o.status === 'shipped',
+                                practice: !!o.practice
                             };
                         }
                         customerMap[key].totalSpent += Number(o.resellPrice || 0);
                         customerMap[key].orderCount += 1;
                         if (o.status === 'delivered' || o.status === 'shipped') customerMap[key].isVerified = true;
                         if (!customerMap[key].city && o.customerCity) customerMap[key].city = o.customerCity;
-                        if (!customerMap[key].country && o.customerCountry) customerMap[key].country = o.customerCountry;
+                        if (!customerMap[key].country) {
+                            customerMap[key].country = o.customerCountry || o.cardPayment?.billingCountry || o.country || (typeof o.customerAddress === "string" ? o.customerAddress.split(",").filter(Boolean).pop()?.trim() : null);
+                        }
 
                         const currentLastOrderDate = toValidDate(customerMap[key].lastOrder);
                         if (orderDate && (!currentLastOrderDate || orderDate > currentLastOrderDate)) {
@@ -84,23 +93,26 @@ export default function CustomersPage() {
             setLoading(false);
         });
         return () => unsubscribe();
-    }, []);
+    }, [practiceTick]); // practiceTick: re-load when the admin shows/hides practice data
 
     const getCurrencySymbol = (code: string = "USD") => {
         switch (code) { case "EUR": return "€"; case "GBP": return "£"; default: return "$"; }
     };
     const currencySymbol = getCurrencySymbol(userData?.currency);
 
+    // Active = bought something in the last 3 days.
     const activeThisWeekCount = customers.filter(c => {
         const lastOrderDate = toValidDate(c.lastOrder);
         if (!lastOrderDate) return false;
-        const sevenDaysAgo = new Date(); sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+        const sevenDaysAgo = new Date(); sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 3);
         return lastOrderDate > sevenDaysAgo;
     }).length;
 
-    const totalLTV = customers.reduce((acc, curr) => acc + curr.totalSpent, 0);
-    const avgLTV = customers.length > 0 ? totalLTV / customers.length : 0;
-    const repeatCustomers = customers.filter(c => c.orderCount > 1).length;
+    const realCustomers = customers;
+    const totalLTV = realCustomers.reduce((acc, curr) => acc + curr.totalSpent, 0);
+    const avgLTV = realCustomers.length > 0 ? totalLTV / realCustomers.length : 0;
+    const repeatCustomers = realCustomers.filter(c => c.orderCount > 1).length;
+    const practiceTotal = customers.filter(c => c.practice).length; // practice customers from Zenad AI are included (development only)
 
 const filteredCustomers = customers.filter(c =>
         (c.name || "").toString().toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -116,10 +128,10 @@ const filteredCustomers = customers.filter(c =>
     );
 
     const statCards = [
-        { label: "Total Customers", value: customers.length, icon: Users, iconColor: "text-blue-500", iconBg: "bg-blue-500/10" },
+        { label: "Total Customers", value: realCustomers.length, icon: Users, iconColor: "text-blue-500", iconBg: "bg-blue-500/10" },
         { label: "Repeat Buyers", value: repeatCustomers, icon: BadgeCheck, iconColor: "text-emerald-500", iconBg: "bg-emerald-500/10" },
         { label: "Avg. Spend", value: currency.money(avgLTV, { maximumFractionDigits: 0 }), icon: TrendingUp, iconColor: "text-violet-500", iconBg: "bg-violet-500/10" },
-        { label: "Active (7d)", value: activeThisWeekCount, icon: Calendar, iconColor: "text-amber-500", iconBg: "bg-amber-500/10" },
+        { label: "Active (3d)", value: activeThisWeekCount, icon: Calendar, iconColor: "text-amber-500", iconBg: "bg-amber-500/10" },
     ];
 
     return (
@@ -129,6 +141,7 @@ const filteredCustomers = customers.filter(c =>
                 <div>
                     <h1 className="text-2xl font-bold text-white">Customers</h1>
                     <p className="text-sm text-zinc-500 mt-1">Track your buyers and their purchase history.</p>
+                    {practiceVisible && practiceTotal > 0 && <p className="text-xs text-zinc-500 mt-1">Includes {practiceTotal.toLocaleString()} practice customers from Zenad AI<PracticeBadge show /></p>}
                 </div>
                 <div className="text-right">
                     <p className="text-xs text-zinc-500">Total Lifetime Value</p>
@@ -193,7 +206,7 @@ const filteredCustomers = customers.filter(c =>
                                                     {(c.name || "G").toString()[0]}
                                                 </div>
                                                 <div>
-                                                    <p className="text-sm font-medium text-white">{safeText(c.name, "Guest")}</p>
+                                                    <p className="text-sm font-medium text-white">{safeText(c.name, "Guest")}<PracticeBadge show={c.practice} /></p>
                                                     {c.isVerified && (
                                                         <span className="text-[10px] text-emerald-400 font-medium">Verified buyer</span>
                                                     )}

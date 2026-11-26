@@ -695,12 +695,16 @@ export default function ResellerOnboarding() {
     );
 }
 
+// One card per product: skip repeats by source/name and by id (the list is keyed by id).
 function dedupeProducts(products: Product[]) {
     const seen = new Set<string>();
+    const seenIds = new Set<string>();
     return products.filter((product) => {
         const key = getProductKey(product);
-        if (seen.has(key)) return false;
+        const id = product.id ? String(product.id) : "";
+        if (seen.has(key) || (id && seenIds.has(id))) return false;
         seen.add(key);
+        if (id) seenIds.add(id);
         return true;
     });
 }

@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { db, auth } from "@/lib/firebase/config";
 import { collection, query, where, getDocs, orderBy } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
+import { PracticeBadge, loadPracticeOrders, usePracticeVisibility } from "@/components/zenad/practice";
 import {
     History, ArrowUpRight, ArrowDownLeft, Zap, Crown, Loader2,
     Search, Clock, CheckCircle2, XCircle, ShoppingCart, ArrowDownRight
@@ -26,6 +27,9 @@ export default function TransactionHistoryPage() {
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
     const [activeTab, setActiveTab] = useState<"all" | "financial" | "orders">("all");
+    // Re-runs the load below when the admin flips the practice show/hide switch.
+    const [practiceTick, setPracticeTick] = useState(0);
+    usePracticeVisibility(() => setPracticeTick((t) => t + 1));
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (u) => {
@@ -36,10 +40,18 @@ export default function TransactionHistoryPage() {
                 const txs = snapT.docs.map(doc => ({ id: doc.id, ...doc.data(), displayType: 'financial' }));
 
                 const qO = query(collection(db, "orders"), where("resellerId", "==", u.uid), orderBy("createdAt", "desc"));
-                const snapO = await getDocs(qO);
+                let snapO;
+                try {
+                    snapO = await getDocs(qO);
+                } catch (indexError) {
+                    console.warn("Falling back to an unindexed history orders read:", indexError);
+                    snapO = await getDocs(query(collection(db, "orders"), where("resellerId", "==", u.uid)));
+                }
                 const orders = snapO.docs.map(doc => {
                     const d = doc.data();
-                    return { id: doc.id, ...d, type: 'order', displayType: 'orders', amount: d.resellPrice || 0, description: `Order for ${d.productName || 'Product'}`, status: d.status || 'pending' };
+                    const customerSpent = safeAmount(d.resellPrice || d.totalAmount);
+                    const merchantEarnings = safeAmount(d.resellerProfit || (customerSpent - safeAmount(d.initialPrice)));
+                    return { id: doc.id, ...d, type: 'order', displayType: 'orders', amount: customerSpent, customerSpent, merchantEarnings, description: `Order for ${d.productName || 'Product'}`, status: d.status || 'pending' };
                 });
 
                 const subQ = query(collection(db, "subscription_requests"), where("userId", "==", u.uid));
@@ -49,13 +61,19 @@ export default function TransactionHistoryPage() {
                     amount: doc.data().amount || 0, description: `Subscription: ${doc.data().planName || 'Plan'}`
                 }));
 
-                const combined = [...txs, ...orders, ...subs].sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+                const practice = (await loadPracticeOrders(u.uid)).map((d: any) => {
+                    const customerSpent = safeAmount(d.resellPrice || d.totalAmount);
+                    const merchantEarnings = safeAmount(d.resellerProfit || (customerSpent - safeAmount(d.initialPrice)));
+                    return { ...d, type: 'order', displayType: 'orders', amount: customerSpent, customerSpent, merchantEarnings, description: `Order for ${d.productName || 'Product'}`, status: d.status || 'pending' };
+                });
+                const toMillis = (value: any) => value?.toMillis ? value.toMillis() : value?.seconds ? value.seconds * 1000 : Date.parse(value || 0) || 0;
+                const combined = [...txs, ...orders, ...practice, ...subs].sort((a: any, b: any) => toMillis(b.createdAt) - toMillis(a.createdAt));
                 setHistory(combined);
             }
             setLoading(false);
         });
         return () => unsubscribe();
-    }, []);
+    }, [practiceTick]); // practiceTick: re-load when the admin shows/hides practice data
 
     const filtered = history.filter(t => {
         const matchesSearch = (t.id || "").toString().toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -143,9 +161,9 @@ export default function TransactionHistoryPage() {
                             <tr className="border-b border-white/[0.06] text-xs font-medium text-zinc-500">
                                 <th className="py-3 px-5">Description</th>
                                 <th className="py-3 px-4">Type</th>
-                                <th className="py-3 px-4">Amount</th>
+                                <th className="py-3 px-4">Customer Spent</th>
+                                <th className="py-3 px-4">Merchant Earnings</th>
                                 <th className="py-3 px-4">Status</th>
-                                <th className="py-3 px-5 text-right">Date</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.04]">
@@ -172,7 +190,7 @@ export default function TransactionHistoryPage() {
                                                     {getIcon(recordType)}
                                                 </div>
                                                 <div>
-                                                    <p className="text-sm font-medium text-zinc-200">#{recordId.slice(0, 8)}</p>
+                                                    <p className="text-sm font-medium text-zinc-200">#{recordId.replace(/^practice_/, "").slice(0, 8)}<PracticeBadge show={t.practice} /></p>
                                                     <p className="text-xs text-zinc-600 truncate max-w-[200px]">{safeText(t.description) || recordType.replace('_', ' ')}</p>
                                                 </div>
                                             </div>
@@ -181,21 +199,21 @@ export default function TransactionHistoryPage() {
                                             <span className="text-xs text-zinc-400 capitalize">{recordType.replace(/_/g, ' ')}</span>
                                         </td>
                                         <td className="py-4 px-4">
-                                            <p className={cn("text-sm font-semibold",
-                                                isCredit ? 'text-emerald-400' : 'text-white'
-                                            )}>
-                                                {isCredit ? '+' : ''}${recordAmount.toLocaleString()}
-                                            </p>
-                                            {safeAmount(t.bonus) > 0 && <p className="text-[10px] text-emerald-400">+${safeAmount(t.bonus)} bonus</p>}
+                                            {recordType === 'order'
+                                                ? <p className="text-sm font-semibold text-white">${safeAmount(t.customerSpent).toLocaleString()}</p>
+                                                : <p className="text-sm text-zinc-500">—</p>}
+                                        </td>
+                                        <td className="py-4 px-4">
+                                            {recordType === 'order'
+                                                ? <p className="text-sm font-semibold text-emerald-400">${safeAmount(t.merchantEarnings).toLocaleString()}</p>
+                                                : recordType === 'earning'
+                                                    ? <p className="text-sm font-semibold text-emerald-400">${recordAmount.toLocaleString()}</p>
+                                                    : <p className="text-sm text-zinc-400">—</p>}
                                         </td>
                                         <td className="py-4 px-4">
                                             <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-medium capitalize ${getStatusStyle(recordStatus)}`}>
                                                 {recordStatus}
                                             </span>
-                                        </td>
-                                        <td className="py-4 px-5 text-right">
-                                            <p className="text-sm text-zinc-300">{recordDate ? recordDate.toLocaleDateString() : 'N/A'}</p>
-                                            <p className="text-[10px] text-zinc-600">{recordDate ? recordDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</p>
                                         </td>
                                     </tr>
                                 )})

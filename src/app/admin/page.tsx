@@ -15,6 +15,8 @@ import {
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { getDefaultStock } from "@/lib/catalog";
+import { PracticeBadge, loadAllPracticeOrders, setPracticeStatus, usePracticeVisible, setPracticeVisible } from "@/components/zenad/practice";
+import { getCities, getStates } from "@/lib/geo";
 
 // ─── City API helper ──────────────────────────────────────────────────────────
 const cityCache: Record<string, string[]> = {};
@@ -163,6 +165,7 @@ export default function AdminDashboard() {
     const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
     const [loading, setLoading] = useState(true);
     const [orders, setOrders] = useState<any[]>([]);
+    const [practiceOrders, setPracticeOrders] = useState<any[]>([]); // Zenad AI practice orders (development only), listed with a Practice tag
     const [kycRequests, setKycRequests] = useState<any[]>([]);
     const [allUsers, setAllUsers] = useState<any[]>([]);
     const [allProducts, setAllProducts] = useState<any[]>([]);
@@ -173,18 +176,32 @@ export default function AdminDashboard() {
     const [selectedKyc, setSelectedKyc] = useState<any>(null);
     const [simUserId, setSimUserId] = useState("");
     const [simSelectedProducts, setSimSelectedProducts] = useState<string[]>([]);
-    const [simLocations, setSimLocations] = useState<{ country: string; count: string }[]>([{ country: "United States", count: "20" }]);
+    const [simLocations, setSimLocations] = useState<{ country: string; state: string; city: string; count: string }[]>([{ country: "United States", state: "", city: "", count: "20" }]);
+    const [simGeoStates, setSimGeoStates] = useState<string[]>([]);
+    const [simGeoCities, setSimGeoCities] = useState<string[]>([]);
     const [simOrderDate, setSimOrderDate] = useState<"today" | "yesterday">("today");
     const [runningSim, setRunningSim] = useState(false);
     const [boostUserId, setBoostUserId] = useState("");
     const [boostViews, setBoostViews] = useState("");
     const [boostVisits, setBoostVisits] = useState("");
     const [boosting, setBoosting] = useState(false);
+    // Practice visibility: the big show/hide switch on the Overview tab (the only place it exists).
+    const practiceVisible = usePracticeVisible(); // null while loading
+    const [switchingPractice, setSwitchingPractice] = useState(false);
 
-    const addSimLocation = () => setSimLocations(prev => [...prev, { country: "", count: "5" }]);
+    const addSimLocation = () => setSimLocations(prev => [...prev, { country: "", state: "", city: "", count: "5" }]);
     const removeSimLocation = (i: number) => setSimLocations(prev => prev.filter((_, idx) => idx !== i));
-    const updateSimLocation = (i: number, field: 'country' | 'count', val: string) =>
-        setSimLocations(prev => prev.map((l, idx) => idx === i ? { ...l, [field]: val } : l));
+    const updateSimLocation = (i: number, field: 'country' | 'state' | 'city' | 'count', val: string) => {
+        setSimLocations(prev => prev.map((l, idx) => idx === i ? { ...l, [field]: val, ...(field === 'country' ? { state: '', city: '' } : {}), ...(field === 'state' ? { city: '' } : {}) } : l));
+        if (field === 'country') {
+            getStates(val).then(states => setSimGeoStates(states.map(state => state.name)));
+            getCities(val).then(setSimGeoCities);
+        }
+        if (field === 'state') {
+            const country = simLocations[i]?.country || "";
+            getCities(country, val).then(setSimGeoCities);
+        }
+    };
 
     const SIM_FIRST = ["Liam","Emma","Noah","Olivia","James","Sophia","Oliver","Ava","Ethan","Isabella","Lucas","Mia","Mason","Charlotte","Logan","Amelia","Aiden","Harper","Jack","Evelyn","Carter","Abigail","Sebastian","Emily","Owen","Ella","Caleb","Elizabeth","Ryan","Camila","Nathan","Luna","Wyatt","Sofia","Luke","Avery","Isaiah","Mila","Gabriel","Aria","Benjamin","Scarlett","Elijah","Penelope","Julian","Layla","Adrian","Chloe","Levi","Victoria","Aaron","Madison","Charles","Eleanor","Thomas","Grace","Jaxon","Nora","Kai","Riley","Hunter","Zoey","Dominic","Hannah","Jordan","Lily","Ian","Aubrey","Carson","Lillian","Axel","Addison","Adam","Ellie","Miles","Stella","Asher","Natalie","Xavier","Zoe","Mateo","Leah","Nolan","Hazel","Ezra","Violet","Leo","Aurora","Micah","Savannah","Max","Audrey","Finn","Brooklyn","Tobias","Bella","Remi","Claire","Zach","Skylar"];
     const SIM_LAST  = ["Smith","Johnson","Williams","Brown","Jones","Garcia","Miller","Davis","Wilson","Taylor","Anderson","Thomas","Jackson","White","Harris","Martin","Thompson","Moore","Young","Allen","King","Wright","Scott","Torres","Nguyen","Hill","Flores","Green","Adams","Nelson","Baker","Hall","Rivera","Campbell","Mitchell","Carter","Roberts","Gomez","Phillips","Evans","Turner","Diaz","Parker","Cruz","Edwards","Collins","Reyes","Stewart","Morris","Morales","Murphy","Cook","Rogers","Gutierrez","Ortiz","Morgan","Cooper","Peterson","Bailey","Reed","Kelly","Howard","Ramos","Kim","Cox","Ward","Richardson","Watson","Brooks","Chavez","Wood","James","Bennett","Gray","Mendoza","Ruiz","Hughes","Price","Alvarez","Castillo","Sanders","Patel","Myers","Long","Ross","Foster","Jimenez","Powell","Jenkins","Perry","Russell","Sullivan","Bell","Coleman","Butler","Henderson","Barnes","Gonzalez","Fisher","Simmons"];
@@ -199,6 +216,7 @@ export default function AdminDashboard() {
                 getDocs(collection(db, "products")),
             ]);
             setOrders(ordersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+            setPracticeOrders(await loadAllPracticeOrders());
             setKycRequests(kycSnap.docs.map(d => ({ id: d.id, ...d.data() })));
             setAllUsers(usersSnap.docs.map(d => ({ id: d.id, ...d.data() })));
             setAllProducts(productsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
@@ -304,6 +322,7 @@ export default function AdminDashboard() {
     const handleUpdateOrderFulfillment = async (order: any, status: string) => {
         setProcessingId(order.id);
         try {
+            if (order.practice) { await setPracticeStatus([order.id], status); toast.success(`Order moved to ${status.replace(/_/g, " ")}.`); fetchData(true); return; }
             await updateDoc(doc(db, "orders", order.id), {
                 status,
                 fulfillmentStatus: status,
@@ -335,7 +354,11 @@ export default function AdminDashboard() {
             // Pre-fetch cities for all locations
             const locCities: Record<string, string[]> = {};
             await Promise.all(validLocs.map(async loc => {
-                locCities[loc.country] = await fetchCitiesForCountry(loc.country);
+                locCities[loc.country] = loc.state
+                    ? await getCities(loc.country, loc.state)
+                    : loc.city
+                        ? [loc.city]
+                        : await getCities(loc.country);
             }));
 
             const usedNames = new Set<string>();
@@ -377,7 +400,7 @@ export default function AdminDashboard() {
                     const resellerProfit = profit > 0 ? profit : (product.price || 0) * 0.3;
                     const buyer = makeBuyer(total + 1);
                     const createdAt = getOrderDate();
-                    const randomCity = cities.length > 0 ? cities[Math.floor(Math.random() * cities.length)] : null;
+                    const randomCity = loc.city.trim() || (cities.length > 0 ? cities[Math.floor(Math.random() * cities.length)] : null);
                     await addDoc(collection(db, "orders"), {
                         resellerId: simUserId,
                         resellerName: simUser.displayName || simUser.storeName || "Merchant",
@@ -386,7 +409,9 @@ export default function AdminDashboard() {
                         customerName: buyer.name,
                         customerEmail: buyer.email,
                         customerCountry: loc.country,
-                        ...(randomCity ? { customerCity: randomCity } : {}),
+                        ...(loc.state ? { customerState: loc.state } : {}),
+                        customerCity: loc.city || randomCity || "",
+                        ...(randomCity ? { simulatedCity: randomCity } : {}),
                         productId: product.id,
                         productName: product.name,
                         resellPrice: product.resellPrice || product.price || 0,
@@ -493,13 +518,22 @@ export default function AdminDashboard() {
         .filter(u => u.visitsToday > 0 || u.totalVisits > 0)
         .sort((a, b) => b.visitsToday - a.visitsToday || b.totalVisits - a.totalVisits)
         .slice(0, 6);
+    const tableOrders = practiceOrders.length ? [...orders, ...practiceOrders].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)) : orders;
+    const shipAllPractice = async (from: string, to: string) => {
+        const ids = practiceOrders.filter(o => o.status === from).map(o => o.id);
+        if (!ids.length) return;
+        setProcessingId("practice-bulk");
+        try { await setPracticeStatus(ids, to); toast.success(`${ids.length} practice orders moved to ${to}.`); fetchData(true); }
+        catch { toast.error("Failed to update practice orders."); }
+        finally { setProcessingId(null); }
+    };
     const filteredOrders = orderSearch
-        ? orders.filter(o =>
+        ? tableOrders.filter(o =>
             (o.productName || "").toLowerCase().includes(orderSearch.toLowerCase()) ||
             (o.customerName || "").toLowerCase().includes(orderSearch.toLowerCase()) ||
             (o.status || "").toLowerCase().includes(orderSearch.toLowerCase())
           )
-        : orders;
+        : tableOrders;
     const userOptions    = allUsers.map(u => ({ label: u.displayName || u.email || u.id, value: u.id }));
     const productOptions = allProducts.map(p => ({ label: p.name || p.productName || p.id, value: p.id }));
 
@@ -555,6 +589,26 @@ export default function AdminDashboard() {
             {/* ══ OVERVIEW ══ */}
             {tab === "overview" && (
                 <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+                    {/* Practice mode: show or hide for users (admin only, the one big switch) */}
+                    <div className="xl:col-span-3 bg-[#0d0d11] border-2 border-amber-500/30 rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div>
+                            <p className="text-base font-bold text-white flex items-center gap-2">
+                                Practice Mode
+                                <span className={cn("px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border", practiceVisible ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : "bg-zinc-500/10 text-zinc-400 border-zinc-500/20")}>
+                                    {practiceVisible === null ? "…" : practiceVisible ? "SHOWN TO USERS" : "HIDDEN FROM USERS"}
+                                </span>
+                            </p>
+                            <p className="text-xs text-zinc-500 mt-1">Show the practice orders, traffic and labels on the user dashboard, or hide them completely. Nothing is deleted — flip it back anytime.</p>
+                        </div>
+                        <button onClick={async () => { setSwitchingPractice(true); try { await setPracticeVisible(!practiceVisible); await fetchData(true); toast.success(!practiceVisible ? "Practice data is now shown to users." : "Practice data is now hidden from users."); } catch { toast.error("Could not update practice visibility."); } finally { setSwitchingPractice(false); } }}
+                            disabled={practiceVisible === null || switchingPractice}
+                            className={cn("shrink-0 h-12 px-7 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
+                                practiceVisible ? "bg-rose-500 hover:bg-rose-600 text-white" : "bg-amber-500 hover:bg-amber-600 text-black")}>
+                            {switchingPractice ? <Loader2 className="w-5 h-5 animate-spin" /> : <Eye className="w-5 h-5" />}
+                            {switchingPractice ? "Switching…" : practiceVisible ? "Hide Practice From Users" : "Show Practice To Users"}
+                        </button>
+                    </div>
+
                     {/* Recent orders table */}
                     <div className="xl:col-span-2 bg-[#0d0d11] border border-white/[0.07] rounded-2xl overflow-hidden">
                         <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
@@ -793,8 +847,16 @@ export default function AdminDashboard() {
                     <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                         <div>
                             <p className="text-sm font-bold text-white">All Orders</p>
-                            <p className="text-xs text-zinc-500 mt-0.5">{orders.length} total</p>
+                            <p className="text-xs text-zinc-500 mt-0.5">{orders.length} total{practiceOrders.length ? ` · ${practiceOrders.length} practice` : ""}</p>
                         </div>
+                        {practiceOrders.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <button onClick={() => shipAllPractice("paid_to_site", "shipped")} disabled={processingId === "practice-bulk" || !practiceOrders.some(o => o.status === "paid_to_site")}
+                                    className="h-8 px-3 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] disabled:opacity-40 text-zinc-300 text-xs font-bold transition-colors">Ship all processing<PracticeBadge show /></button>
+                                <button onClick={() => shipAllPractice("shipped", "delivered")} disabled={processingId === "practice-bulk" || !practiceOrders.some(o => o.status === "shipped")}
+                                    className="h-8 px-3 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] disabled:opacity-40 text-zinc-300 text-xs font-bold transition-colors">Deliver all shipped<PracticeBadge show /></button>
+                            </div>
+                        )}
                         <div className="relative w-64">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500" />
                             <input type="text" value={orderSearch} onChange={e => setOrderSearch(e.target.value)}
@@ -818,7 +880,7 @@ export default function AdminDashboard() {
                                     <tr key={o.id} className="hover:bg-white/[0.02] transition-colors">
                                         <td className="px-6 py-3.5"><span className="text-[11px] text-zinc-600 font-mono">{o.id.slice(0, 8)}…</span></td>
                                         <td className="px-6 py-3.5 whitespace-nowrap">
-                                            <p className="text-[13px] text-white font-medium">{o.customerName || "—"}</p>
+                                            <p className="text-[13px] text-white font-medium">{o.customerName || "—"}<PracticeBadge show={o.practice} admin /></p>
                                             {o.customerCountry && <p className="text-[11px] text-zinc-600">{o.customerCountry}</p>}
                                         </td>
                                         <td className="px-6 py-3.5 max-w-[180px]">
@@ -870,7 +932,7 @@ export default function AdminDashboard() {
                                                     ))}
                                                     <button
                                                         onClick={() => handleCancelOrderPayment(o)}
-                                                        disabled={processingId === o.id || ["delivered", "cancelled", "void_no_payment", "refunded"].includes(o.status)}
+                                                        disabled={processingId === o.id || o.practice || ["delivered", "cancelled", "void_no_payment", "refunded"].includes(o.status)}
                                                         className="h-8 px-3 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:border-red-500/25 hover:text-red-300 disabled:opacity-40 text-zinc-400 text-xs font-bold transition-colors"
                                                     >
                                                         Void
@@ -913,6 +975,14 @@ export default function AdminDashboard() {
                                         setSimUserId(v);
                                         const u = allUsers.find(u => u.id === v);
                                         setSimSelectedProducts((u?.storeProducts || []).map((p: any) => p.id));
+                                        const defaultCountry = u?.country || u?.storeCountry || u?.billingCountry || u?.customerCountry || "United States";
+                                        const defaultState = u?.state || u?.storeState || u?.billingState || "";
+                                        const defaultCity = u?.city || u?.storeCity || u?.billingCity || "";
+                                        setSimLocations([{ country: defaultCountry, state: defaultState, city: defaultCity, count: "20" }]);
+                                        if (defaultCountry) {
+                                            getStates(defaultCountry).then(states => setSimGeoStates(states.map(state => state.name)));
+                                            getCities(defaultCountry, defaultState).then(setSimGeoCities);
+                                        }
                                     }}
                                     options={userOptions}
                                     placeholder="Search and select reseller…"
@@ -992,13 +1062,15 @@ export default function AdminDashboard() {
                                 <label className="text-xs font-semibold text-zinc-500 uppercase tracking-wider flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5" /> Order Locations</label>
                                 <div className="space-y-2">
                                     {simLocations.map((loc, i) => (
-                                        <div key={i} className="flex items-center gap-2">
-                                            <div className="flex-1 relative">
+                                        <div key={i} className="grid grid-cols-2 lg:grid-cols-4 items-center gap-2">
+                                            <div className="relative">
                                                 <MapPin className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-zinc-600 pointer-events-none" />
                                                 <input value={loc.country} onChange={e => updateSimLocation(i, 'country', e.target.value)}
                                                     placeholder="Country (e.g. United States)"
                                                     className="w-full h-9 pl-7 pr-3 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white placeholder:text-zinc-600 outline-none focus:border-amber-500/40 transition-colors" />
                                             </div>
+                                            <input value={loc.state} onChange={e => updateSimLocation(i, 'state', e.target.value)} list="sim-states" placeholder="State / province" className="w-full h-9 px-3 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white placeholder:text-zinc-600 outline-none focus:border-amber-500/40 transition-colors" />
+                                            <input value={loc.city} onChange={e => updateSimLocation(i, 'city', e.target.value)} list="sim-cities" placeholder="City" className="w-full h-9 px-3 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white placeholder:text-zinc-600 outline-none focus:border-amber-500/40 transition-colors" />
                                             <input type="number" value={loc.count} onChange={e => updateSimLocation(i, 'count', e.target.value)}
                                                 placeholder="#"
                                                 className="w-20 h-9 px-3 bg-white/[0.04] border border-white/[0.08] rounded-lg text-xs text-white text-center placeholder:text-zinc-600 outline-none focus:border-amber-500/40 transition-colors" />
@@ -1011,6 +1083,8 @@ export default function AdminDashboard() {
                                         </div>
                                     ))}
                                 </div>
+                                <datalist id="sim-states">{simGeoStates.map(state => <option key={state} value={state} />)}</datalist>
+                                <datalist id="sim-cities">{simGeoCities.map(city => <option key={city} value={city} />)}</datalist>
                                 <button onClick={addSimLocation} className="flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-white font-medium transition-colors">
                                     <Plus className="w-3.5 h-3.5" /> Add Location
                                 </button>

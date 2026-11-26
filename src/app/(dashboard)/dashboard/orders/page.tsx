@@ -1,9 +1,12 @@
 "use client";
 
+import React from "react";
+
 import { useState, useEffect } from "react";
 import { auth, db } from "@/lib/firebase/config";
 import { collection, query, where, orderBy, getDocs, limit, doc, getDoc, updateDoc, increment, addDoc, serverTimestamp } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
+import { PracticeBadge, loadPracticeOrders, newestFirst, usePracticeSummary, usePracticeVisibility, usePracticeVisible } from "@/components/zenad/practice";
 import {
     ShoppingCart, Search, Clock, CheckCircle2, Loader2, User,
     CreditCard, ShieldCheck, PackageCheck, Truck, Lock, AlertCircle
@@ -30,11 +33,16 @@ export default function OrdersPage() {
     const [user, setUser] = useState<any>(null);
     const [userData, setUserData] = useState<any>(null);
     const [orders, setOrders] = useState<any[]>([]);
+    const practice = usePracticeSummary(); // practice profit from Zenad AI orders (not part of the wallet)
     const [loading, setLoading] = useState(true);
     const [processingId, setProcessingId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [statusFilter, setStatusFilter] = useState("all");
     const [fulfillmentDrafts, setFulfillmentDrafts] = useState<Record<string, any>>({});
+    // Re-fetches when the admin flips the practice show/hide switch.
+    const [practiceTick, setPracticeTick] = useState(0);
+    usePracticeVisibility(() => setPracticeTick((t) => t + 1));
+    const practiceVisible = usePracticeVisible();
 
     const getCurrencySymbol = (code: string = "USD") => {
         switch (code) {
@@ -54,8 +62,15 @@ export default function OrdersPage() {
                 orderBy("createdAt", "desc"),
                 limit(50)
             );
-            const ordersSnap = await getDocs(ordersQuery);
-            setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+            let ordersSnap;
+            try {
+                ordersSnap = await getDocs(ordersQuery);
+            } catch (indexError) {
+                console.warn("Falling back to an unindexed orders read:", indexError);
+                ordersSnap = await getDocs(query(collection(db, "orders"), where("resellerId", "==", uid), limit(50)));
+            }
+            const practice = await loadPracticeOrders(uid); // practice orders: separate collection, always labelled
+            setOrders([...ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })), ...practice].sort(newestFirst));
         } catch (err) {
             console.error("Error fetching orders:", err);
         }
@@ -72,7 +87,7 @@ export default function OrdersPage() {
             setLoading(false);
         });
         return () => unsubscribe();
-    }, []);
+    }, [practiceTick]); // practiceTick: re-fetch when the admin shows/hides practice data
 
     const handlePaySupplierForPod = async (order: any) => {
         const initialPrice = safeAmount(order.initialPrice);
@@ -262,6 +277,27 @@ export default function OrdersPage() {
         { key: 'refunded', label: 'Refunded' },
     ];
 
+    // Pending profit: money waiting for escrow to complete and buyers to receive their orders
+    // (paid/processing/shipped, not yet delivered). Released: profit earned on delivery.
+    // Derived from the orders themselves so it is live and never 0 while orders exist.
+    // The wallet fields (userData.pendingPayout/payoutBalance) track the same money after it
+    // moves through checkout, so we take whichever side is set, never both (no double count).
+    const ordersProfit = (o: any) => {
+        const p = safeAmount(o.resellerProfit);
+        return Number.isFinite(p) && p > 0 ? p : Math.max(0, safeAmount(o.resellPrice) - safeAmount(o.initialPrice));
+    };
+    const walletPending = safeAmount(userData?.pendingPayout);
+    const walletReleased = safeAmount(userData?.payoutBalance);
+    const pendingFromOrders = orders.filter(o =>
+        !["delivered", "cancelled", "refunded", "void_no_payment", "payment_failed"].includes(String(o.status || ""))
+    ).reduce((s, o) => s + ordersProfit(o), 0);
+    const releasedFromOrders = orders.filter(o =>
+        String(o.status || "") === "delivered"
+    ).reduce((s, o) => s + ordersProfit(o), 0);
+    // If the wallet already tracks payouts, trust it for its side; otherwise use the order totals.
+    const pendingTotal = walletPending > 0 ? Math.max(walletPending, pendingFromOrders) : pendingFromOrders;
+    const releasedTotal = walletReleased > 0 ? Math.max(walletReleased, releasedFromOrders) : releasedFromOrders;
+
     return (
         <div className="space-y-6 animate-in fade-in duration-500 pb-20">
             {/* Header */}
@@ -273,13 +309,25 @@ export default function OrdersPage() {
                 <div className="flex items-center gap-4">
                     <div className="text-right">
                         <p className="text-xs text-zinc-500">Pending</p>
-                        <p className="text-lg font-semibold text-amber-400">{currencySymbol}{(userData?.pendingPayout || 0).toLocaleString()}</p>
+                        <p className="text-lg font-semibold text-amber-400">{currencySymbol}{pendingTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
                     </div>
                     <div className="w-px h-10 bg-white/[0.06]" />
                     <div className="text-right">
                         <p className="text-xs text-zinc-500">Released</p>
-                        <p className="text-lg font-semibold text-emerald-400">{currencySymbol}{(userData?.payoutBalance || 0).toLocaleString()}</p>
+                        <p className="text-lg font-semibold text-emerald-400">{currencySymbol}{releasedTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
                     </div>
+                    {practiceVisible && practice.orders > 0 && <>
+                        <div className="w-px h-10 bg-white/[0.06]" />
+                        <div className="text-right">
+                            <p className="text-xs text-zinc-500">Pending<PracticeBadge show /></p>
+                            <p className="text-lg font-semibold text-amber-400">{currencySymbol}{practice.pending.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+                        </div>
+                        <div className="w-px h-10 bg-white/[0.06]" />
+                        <div className="text-right">
+                            <p className="text-xs text-zinc-500">Released<PracticeBadge show /></p>
+                            <p className="text-lg font-semibold text-emerald-400">{currencySymbol}{practice.released.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+                        </div>
+                    </>}
                 </div>
             </div>
 
@@ -342,8 +390,8 @@ export default function OrdersPage() {
                                     const orderId = (order.id || `order-${index}`).toString();
                                     const status = safeText(order.status || "pending");
                                     return (
-                                    <>
-                                    <tr key={orderId} className="hover:bg-white/[0.02] transition-colors">
+                                    <React.Fragment key={orderId}>
+                                    <tr className="hover:bg-white/[0.02] transition-colors">
                                         <td className="py-4 px-5">
                                             <div className="flex items-center gap-3">
                                                 <div className="w-9 h-9 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
@@ -351,7 +399,7 @@ export default function OrdersPage() {
                                                         <CreditCard className="w-4 h-4 text-emerald-500" />}
                                                 </div>
                                                 <div>
-                                                    <p className="text-sm font-medium text-white">#{orderId.slice(0, 8)}</p>
+                                                    <p className="text-sm font-medium text-white">#{orderId.replace(/^practice_/, "").slice(0, 8)}<PracticeBadge show={order.practice} /></p>
                                                     <p className="text-xs text-zinc-600">{customerDisplayName(order)}</p>
                                                 </div>
                                             </div>
@@ -438,7 +486,7 @@ export default function OrdersPage() {
                                             </td>
                                         </tr>
                                     )}
-                                    </>
+                                    </React.Fragment>
                                 )})}
                             </tbody>
                         </table>
