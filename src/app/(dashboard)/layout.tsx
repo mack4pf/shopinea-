@@ -306,6 +306,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </div>
 
                     <div className="flex items-center gap-3">
+                        <Link
+                            href="/dashboard/subscription"
+                            aria-label="Upgrade account"
+                            title="Upgrade account"
+                            className="inline-flex h-9 w-9 items-center justify-center gap-2 rounded-xl bg-sky-600 text-sm font-bold text-white transition-colors hover:bg-sky-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 sm:w-auto sm:px-3"
+                        >
+                            <Crown className="h-4 w-4" />
+                            <span className="hidden sm:inline">Upgrade</span>
+                        </Link>
                         <ThemeToggle showLabel />
                         {/* Balance chip - desktop only */}
                         <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-white rounded-xl border border-slate-200 shadow-sm dark:bg-white/[0.04] dark:border-white/[0.08] dark:shadow-none">
