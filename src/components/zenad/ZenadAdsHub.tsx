@@ -276,7 +276,17 @@ export default function ZenadAdsHub({ uid, userData, campaigns, salesByCountry }
                                     {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />} {connecting ? "Connecting…" : "Connect"}
                                 </button>
                             </div>
-                            <p className="mt-2 text-[12px] text-slate-500 dark:text-slate-400">In Zenad, open <span className="font-medium text-slate-700 dark:text-slate-300">API keys</span> and copy your key. {changingKey && <button type="button" onClick={() => setChangingKey(false)} className="font-medium underline">Cancel</button>}</p>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                                <a href="https://zenadai.online/#/keys" target="_blank" rel="noopener noreferrer"
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 px-3.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+                                    <KeyRound className="h-4 w-4" /> Get my API key from Zenad <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                                <a href="https://zenadai.online" target="_blank" rel="noopener noreferrer"
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 text-sm font-semibold text-white transition hover:bg-indigo-700">
+                                    Create a Zenad account <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                            </div>
+                            <p className="mt-2 text-[12px] text-slate-500 dark:text-slate-400">Copy your Zenad API key and paste it above to connect. {changingKey && <button type="button" onClick={() => setChangingKey(false)} className="font-medium underline">Cancel</button>}</p>
                         </div>
                         <p className="mt-6 flex items-start gap-2 text-[12px] leading-5 text-slate-500 dark:text-slate-400"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> Only your API key links Shoplinea and Zenad. Shoplinea sees your key&apos;s name, ad credit and campaign results, never your Zenad email, password or payment details.</p>
                     </div>

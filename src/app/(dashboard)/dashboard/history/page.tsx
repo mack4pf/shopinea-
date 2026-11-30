@@ -88,6 +88,7 @@ export default function TransactionHistoryPage() {
             case 'ad_deposit': return <Zap className="w-4 h-4 text-blue-500" />;
             case 'earning': return <ArrowDownLeft className="w-4 h-4 text-emerald-500" />;
             case 'withdrawal': return <ArrowUpRight className="w-4 h-4 text-rose-500" />;
+            case 'admin_deduction': return <ArrowUpRight className="w-4 h-4 text-rose-500" />;
             case 'deposit': return <ArrowDownRight className="w-4 h-4 text-emerald-400" />;
             case 'order': return <ShoppingCart className="w-4 h-4 text-zinc-400" />;
             case 'subscription_payment': return <Crown className="w-4 h-4 text-amber-500" />;
@@ -98,7 +99,7 @@ export default function TransactionHistoryPage() {
 
     const getTypeBg = (type: string) => {
         if (type === 'earning' || type === 'deposit' || type === 'ad_deposit') return 'bg-emerald-500/10';
-        if (type === 'withdrawal') return 'bg-red-500/10';
+        if (type === 'withdrawal' || type === 'admin_deduction') return 'bg-red-500/10';
         if (type === 'order') return 'bg-zinc-500/10';
         return 'bg-blue-500/10';
     };
@@ -162,7 +163,7 @@ export default function TransactionHistoryPage() {
                                 <th className="py-3 px-5">Description</th>
                                 <th className="py-3 px-4">Type</th>
                                 <th className="py-3 px-4">Customer Spent</th>
-                                <th className="py-3 px-4">Merchant Earnings</th>
+                                <th className="py-3 px-4">Amount / Earnings</th>
                                 <th className="py-3 px-4">Status</th>
                             </tr>
                         </thead>
@@ -191,7 +192,7 @@ export default function TransactionHistoryPage() {
                                                 </div>
                                                 <div>
                                                     <p className="text-sm font-medium text-zinc-200">#{recordId.replace(/^practice_/, "").slice(0, 8)}<PracticeBadge show={t.practice} /></p>
-                                                    <p className="text-xs text-zinc-600 truncate max-w-[200px]">{safeText(t.description) || recordType.replace('_', ' ')}</p>
+                                                    <p className="max-w-xs whitespace-normal break-words text-xs text-zinc-500">{safeText(t.description) || recordType.replace(/_/g, ' ')}</p>
                                                 </div>
                                             </div>
                                         </td>
@@ -206,7 +207,9 @@ export default function TransactionHistoryPage() {
                                         <td className="py-4 px-4">
                                             {recordType === 'order'
                                                 ? <p className="text-sm font-semibold text-emerald-400">${safeAmount(t.merchantEarnings).toLocaleString()}</p>
-                                                : recordType === 'earning'
+                                                : recordType === 'admin_deduction'
+                                                    ? <p className="text-sm font-semibold text-rose-400">-${recordAmount.toLocaleString()}</p>
+                                                    : recordType === 'earning'
                                                     ? <p className="text-sm font-semibold text-emerald-400">${recordAmount.toLocaleString()}</p>
                                                     : <p className="text-sm text-zinc-400">—</p>}
                                         </td>

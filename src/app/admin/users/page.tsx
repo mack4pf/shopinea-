@@ -44,7 +44,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { onAuthStateChanged } from "firebase/auth";
 import { Modal } from "@/components/ui/modal";
-import { where, addDoc, serverTimestamp, getDoc, collection, doc, getDocs, increment, orderBy, query, updateDoc } from "firebase/firestore";
+import { where, addDoc, serverTimestamp, getDoc, collection, doc, getDocs, increment, orderBy, query, runTransaction, updateDoc } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase/config";
 import { useState, useEffect } from "react";
 import { SUBSCRIPTION_PLANS, getPlanExpiryDate, getSubscriptionPlan } from "@/lib/plans";
@@ -210,6 +210,10 @@ export default function UserMatrixPage() {
     const [manualPaymentNote, setManualPaymentNote] = useState("");
     const [manualPaymentPlanId, setManualPaymentPlanId] = useState(ADMIN_PAYMENT_PLANS[0].id);
     const [manualPaymentSaving, setManualPaymentSaving] = useState(false);
+    const [deductionBalanceType, setDeductionBalanceType] = useState<"walletBalance" | "adWalletBalance">("walletBalance");
+    const [deductionAmount, setDeductionAmount] = useState("");
+    const [deductionReason, setDeductionReason] = useState("");
+    const [deductionSaving, setDeductionSaving] = useState(false);
     const [quickPlanId, setQuickPlanId] = useState(ADMIN_PAYMENT_PLANS[0].id);
     const [activatingPlan, setActivatingPlan] = useState(false);
     const [userCustomStoreRequests, setUserCustomStoreRequests] = useState<any[]>([]);
@@ -354,6 +358,9 @@ export default function UserMatrixPage() {
     const fetchUserDetails = async (user: any) => {
         setLoadingDetails(true);
         setSelectedUser(user);
+        setDeductionBalanceType("walletBalance");
+        setDeductionAmount("");
+        setDeductionReason("");
         setWithdrawalMinInput(String(Number(user.withdrawalMinLimit ?? DEFAULT_WITHDRAWAL_MIN_LIMIT)));
         setWithdrawalCodeInput(String(user.withdrawalCode || ""));
         setConversionRateInput(user.conversionRateOverride === undefined || user.conversionRateOverride === null ? "" : String(user.conversionRateOverride));
@@ -862,6 +869,81 @@ export default function UserMatrixPage() {
             toast.error("Failed to record payment.");
         } finally {
             setManualPaymentSaving(false);
+        }
+    };
+
+    const handleDeductFunds = async () => {
+        if (!selectedUser || deductionSaving) return;
+        const amount = Number(deductionAmount);
+        const reason = deductionReason.trim();
+        if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) / 100 !== amount) {
+            toast.error("Enter a valid amount with no more than two decimal places.");
+            return;
+        }
+        if (!reason) {
+            toast.error("Enter a reason for this deduction.");
+            return;
+        }
+
+        const balanceLabel = deductionBalanceType === "walletBalance" ? "Wallet" : "Ad Wallet";
+        const currentBalance = numberValue(selectedUser[deductionBalanceType]);
+        if (!window.confirm(`Deduct $${amount.toLocaleString()} from this user's ${balanceLabel}?\n\nReason: ${reason}\n\nCurrent balance: $${currentBalance.toLocaleString()}`)) return;
+
+        setDeductionSaving(true);
+        try {
+            const userRef = doc(db, "users", selectedUser.id);
+            const transactionRef = doc(collection(db, "transactions"));
+            const adminUid = auth.currentUser?.uid;
+            if (!adminUid) throw new Error("Your admin session has expired. Sign in again.");
+            let remainingBalance = 0;
+
+            await runTransaction(db, async (firestoreTransaction) => {
+                const userSnapshot = await firestoreTransaction.get(userRef);
+                if (!userSnapshot.exists()) throw new Error("This user account no longer exists.");
+
+                const balanceBefore = numberValue(userSnapshot.data()[deductionBalanceType]);
+                if (balanceBefore < amount) {
+                    throw new Error(`Insufficient ${balanceLabel} balance. Current balance: $${balanceBefore.toLocaleString()}.`);
+                }
+
+                remainingBalance = Math.round((balanceBefore - amount) * 100) / 100;
+                firestoreTransaction.update(userRef, {
+                    [deductionBalanceType]: remainingBalance,
+                    updatedAt: serverTimestamp(),
+                });
+                firestoreTransaction.set(transactionRef, {
+                    userId: selectedUser.id,
+                    userEmail: selectedUser.email || null,
+                    type: "admin_deduction",
+                    amount,
+                    status: "completed",
+                    method: "Admin balance adjustment",
+                    reference: `ADMIN-DEDUCT-${transactionRef.id}`,
+                    description: `Admin deduction from ${balanceLabel}: ${reason}`,
+                    note: reason,
+                    balanceType: deductionBalanceType,
+                    balanceLabel,
+                    balanceBefore,
+                    balanceAfter: remainingBalance,
+                    source: "admin_deduction",
+                    createdBy: adminUid,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                });
+            });
+
+            setSelectedUser({ ...selectedUser, [deductionBalanceType]: remainingBalance });
+            setUsers((previous) => previous.map((user) => user.id === selectedUser.id
+                ? { ...user, [deductionBalanceType]: remainingBalance }
+                : user));
+            setDeductionAmount("");
+            setDeductionReason("");
+            toast.success(`${money(amount)} deducted from ${balanceLabel}.`);
+        } catch (error) {
+            console.error("Admin balance deduction failed:", error);
+            toast.error(error instanceof Error ? error.message : "Could not deduct funds.");
+        } finally {
+            setDeductionSaving(false);
         }
     };
 
@@ -2151,6 +2233,65 @@ export default function UserMatrixPage() {
                             >
                                 {manualPaymentSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                                 {manualPaymentSaving ? "Recording payment..." : "Record Payment & Notify User"}
+                            </button>
+                        </div>
+
+                        <div className="rounded-xl border border-rose-500/20 bg-rose-500/[0.04] p-5 space-y-4">
+                            <div className="flex items-center gap-2">
+                                <Wallet className="w-4 h-4 text-rose-400" />
+                                <h3 className="text-sm font-semibold text-white">Deduct Account Funds</h3>
+                                <span className="ml-auto text-[10px] text-rose-300/70">Recorded in transaction history</span>
+                            </div>
+                            <p className="text-xs text-zinc-400">
+                                Wallet: {money(selectedUser.walletBalance || 0)} · Ad Wallet: {money(selectedUser.adWalletBalance || 0)}. Funds cannot be deducted below zero. Escrow is not affected.
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                    <Label className="text-xs text-zinc-400 font-medium">Account balance</Label>
+                                    <select
+                                        value={deductionBalanceType}
+                                        onChange={(event) => setDeductionBalanceType(event.target.value as "walletBalance" | "adWalletBalance")}
+                                        disabled={deductionSaving}
+                                        className="w-full h-10 bg-white/[0.04] border border-white/[0.08] rounded-lg text-white text-sm px-3 outline-none focus:border-rose-500/40 disabled:opacity-50"
+                                    >
+                                        <option value="walletBalance" className="bg-zinc-900">Wallet ({money(selectedUser.walletBalance || 0)})</option>
+                                        <option value="adWalletBalance" className="bg-zinc-900">Ad Wallet ({money(selectedUser.adWalletBalance || 0)})</option>
+                                    </select>
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs text-zinc-400 font-medium">Amount to deduct</Label>
+                                    <Input
+                                        type="number"
+                                        min="0.01"
+                                        max={numberValue(selectedUser[deductionBalanceType])}
+                                        step="0.01"
+                                        value={deductionAmount}
+                                        onChange={(event) => setDeductionAmount(event.target.value)}
+                                        placeholder="0.00"
+                                        disabled={deductionSaving}
+                                        className="h-10 bg-white/[0.04] border-white/[0.08] text-white text-sm"
+                                    />
+                                </div>
+                                <div className="space-y-1 md:col-span-2">
+                                    <Label className="text-xs text-zinc-400 font-medium">Reason (required; visible in transaction history)</Label>
+                                    <textarea
+                                        value={deductionReason}
+                                        onChange={(event) => setDeductionReason(event.target.value)}
+                                        placeholder="Explain why these funds are being deducted"
+                                        maxLength={500}
+                                        disabled={deductionSaving}
+                                        className="w-full h-20 bg-white/[0.04] border border-white/[0.08] rounded-lg text-white text-sm p-3 outline-none focus:border-rose-500/40 transition-colors resize-y disabled:opacity-50"
+                                    />
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleDeductFunds}
+                                disabled={deductionSaving || !deductionAmount || !deductionReason.trim()}
+                                className="w-full h-10 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-bold rounded-lg flex items-center justify-center gap-2 transition-colors"
+                            >
+                                {deductionSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUpRight className="w-4 h-4" />}
+                                {deductionSaving ? "Deducting funds..." : "Deduct Funds"}
                             </button>
                         </div>
 

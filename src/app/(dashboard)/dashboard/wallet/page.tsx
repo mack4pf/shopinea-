@@ -74,6 +74,7 @@ export default function WalletPage() {
 
     const getTypeBg = (type: string) => {
         if (type === 'deposit' || type === 'earning' || type === 'ad_deposit') return 'bg-emerald-500/10 text-emerald-500';
+        if (type === 'admin_deduction') return 'bg-red-500/10 text-red-500';
         if (type === 'marketing' || type === 'purchase') return 'bg-blue-500/10 text-blue-500';
         return 'bg-red-500/10 text-red-500';
     };
@@ -171,7 +172,8 @@ export default function WalletPage() {
                                                         {getTypeIcon(transactionType)}
                                                     </div>
                                                     <div>
-                                                        <p className="text-sm font-medium text-zinc-200 capitalize">{transactionType.replace(/_/g, ' ')}</p>
+                                                        <p className="text-sm font-medium text-zinc-200 capitalize">{transactionType === "admin_deduction" ? `Admin deduction · ${safeText(t.balanceLabel || "Account")}` : transactionType.replace(/_/g, ' ')}</p>
+                                                        {t.description && <p className="mt-0.5 max-w-[260px] whitespace-normal break-words text-xs text-zinc-500">{safeText(t.description)}</p>}
                                                         <p className="text-xs text-zinc-600">
                                                             {t.createdAt?.toDate ? t.createdAt.toDate().toLocaleDateString() : 'N/A'}
                                                         </p>
@@ -179,7 +181,9 @@ export default function WalletPage() {
                                                 </div>
                                             </td>
                                             <td className="py-4 px-4">
-                                                <p className="text-sm font-semibold text-white">{currency.money(t.amount || 0)}</p>
+                                                <p className={`text-sm font-semibold ${transactionType === "admin_deduction" ? "text-rose-400" : "text-white"}`}>
+                                                    {transactionType === "admin_deduction" ? "-" : ""}{currency.money(t.amount || 0)}
+                                                </p>
                                                 {t.bonus > 0 && <p className="text-[10px] text-emerald-400">+{currency.money(t.bonus)} bonus</p>}
                                             </td>
                                             <td className="py-4 px-5 text-right">
