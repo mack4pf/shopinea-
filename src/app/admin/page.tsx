@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { auth, db } from "@/lib/firebase/config";
 import {
     collection, query, getDocs, orderBy, doc, updateDoc, increment,
-    getDoc, where, addDoc, serverTimestamp
+    getDoc, where, addDoc, serverTimestamp, onSnapshot
 } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
 import {
@@ -26,7 +26,8 @@ const numberValue = (value: unknown) => {
     return Number.isFinite(next) ? next : 0;
 };
 const todayStoreVisitsFor = (user: any) => numberValue(user?.dailyStoreVisits?.[todayAnalyticsKey()]);
-const totalStoreVisitsFor = (user: any) => numberValue(user?.storeVisits || user?.storeViews || user?.impressions || user?.stats?.views);
+const totalStoreVisitsFor = (user: any) => numberValue(user?.storeVisits || user?.stats?.visits);
+const totalStoreViewsFor = (user: any) => numberValue(user?.storeViews || user?.impressions || user?.stats?.views);
 
 async function fetchCitiesForCountry(country: string): Promise<string[]> {
     const key = country.trim().toLowerCase();
@@ -169,6 +170,12 @@ export default function AdminDashboard() {
     const [kycRequests, setKycRequests] = useState<any[]>([]);
     const [allUsers, setAllUsers] = useState<any[]>([]);
     const [allProducts, setAllProducts] = useState<any[]>([]);
+    const [zenadMetrics, setZenadMetrics] = useState<{
+        views: number;
+        visits: number;
+        sales: number;
+        byUser: Record<string, { views: number; visits: number; sales: number }>;
+    }>({ views: 0, visits: 0, sales: 0, byUser: {} });
     const [processingId, setProcessingId] = useState<string | null>(null);
     const [refreshing, setRefreshing] = useState(false);
     const [tab, setTab] = useState<"overview" | "kyc" | "orders" | "tools">("overview");
@@ -225,11 +232,61 @@ export default function AdminDashboard() {
     };
 
     useEffect(() => {
+        let liveUnsubscribers: (() => void)[] = [];
         const unsub = onAuthStateChanged(auth, async (u) => {
+            liveUnsubscribers.forEach((unsubscribe) => unsubscribe());
+            liveUnsubscribers = [];
             if (u) {
                 const userDoc = await getDoc(doc(db, "users", u.uid));
                 if (userDoc.exists() && userDoc.data()?.isAdmin) {
-                    setIsAdmin(true); fetchData();
+                    setIsAdmin(true);
+                    fetchData();
+                    liveUnsubscribers = [
+                        onSnapshot(
+                            query(collection(db, "orders"), orderBy("createdAt", "desc")),
+                            (snapshot) => setOrders(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))),
+                            (error) => {
+                                console.error("Live admin sales update failed:", error);
+                                toast.error("Live sales updates are unavailable. Use Refresh to retry.");
+                            },
+                        ),
+                        onSnapshot(
+                            collection(db, "users"),
+                            (snapshot) => setAllUsers(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))),
+                            (error) => {
+                                console.error("Live admin user metrics update failed:", error);
+                                toast.error("Live store-view updates are unavailable. Use Refresh to retry.");
+                            },
+                        ),
+                        onSnapshot(
+                            query(collection(db, "campaigns"), where("provider", "==", "zenad_ai")),
+                            (snapshot) => {
+                                const next = { views: 0, visits: 0, sales: 0, byUser: {} as Record<string, { views: number; visits: number; sales: number }> };
+                                snapshot.docs.forEach((campaignSnapshot) => {
+                                    const campaign = campaignSnapshot.data();
+                                    const sellerId = typeof campaign.sellerId === "string" ? campaign.sellerId : "";
+                                    if (!sellerId) return;
+                                    const added = campaign.zenadAdded || {};
+                                    const views = numberValue(added.views);
+                                    const visits = numberValue(added.visits);
+                                    const sales = numberValue(added.sales);
+                                    next.views += views;
+                                    next.visits += visits;
+                                    next.sales += sales;
+                                    const userMetrics = next.byUser[sellerId] || { views: 0, visits: 0, sales: 0 };
+                                    userMetrics.views += views;
+                                    userMetrics.visits += visits;
+                                    userMetrics.sales += sales;
+                                    next.byUser[sellerId] = userMetrics;
+                                });
+                                setZenadMetrics(next);
+                            },
+                            (error) => {
+                                console.error("Live Zenad campaign metrics update failed:", error);
+                                toast.error("Live Zenad metrics are unavailable. Use Refresh to retry.");
+                            },
+                        ),
+                    ];
                 } else {
                     setIsAdmin(false);
                     if (typeof window !== "undefined") window.location.href = "/admin/login";
@@ -238,7 +295,10 @@ export default function AdminDashboard() {
                 if (typeof window !== "undefined") window.location.href = "/admin/login";
             }
         });
-        return () => unsub();
+        return () => {
+            unsub();
+            liveUnsubscribers.forEach((unsubscribe) => unsubscribe());
+        };
     }, []);
 
     const handleApproveKyc = async (userId: string) => {
@@ -508,15 +568,43 @@ export default function AdminDashboard() {
     );
 
     const totalRevenue   = orders.reduce((acc, o) => acc + (o.resellPrice || 0), 0);
+    const salesReceived = orders.filter((order) => {
+        const paymentStatus = String(order.paymentStatus || "").toLowerCase();
+        const orderStatus = String(order.status || "").toLowerCase();
+        return ["paid", "completed"].includes(paymentStatus)
+            || (!paymentStatus && ["paid_to_site", "shipped", "delivered"].includes(orderStatus));
+    }).reduce((sum, order) => sum + numberValue(order.resellPrice || order.totalAmount || order.amount), 0);
+    const currentMonth = new Date();
+    const salesAndProfitThisMonth = orders.reduce((totals, order) => {
+        const paymentStatus = String(order.paymentStatus || "").toLowerCase();
+        const orderStatus = String(order.status || "").toLowerCase();
+        const isPaid = ["paid", "completed"].includes(paymentStatus)
+            || (!paymentStatus && ["paid_to_site", "shipped", "delivered"].includes(orderStatus));
+        if (!isPaid) return totals;
+        const createdAt = order.paidAt?.toDate ? order.paidAt.toDate() : order.createdAt?.toDate ? order.createdAt.toDate() : order.createdAt ? new Date(order.createdAt) : null;
+        if (!createdAt || Number.isNaN(createdAt.getTime()) || createdAt.getFullYear() !== currentMonth.getFullYear() || createdAt.getMonth() !== currentMonth.getMonth()) return totals;
+        totals.sales += numberValue(order.resellPrice || order.totalAmount || order.amount);
+        totals.profit += numberValue(order.resellerProfit);
+        return totals;
+    }, { sales: 0, profit: 0 });
     const totalWallets   = allUsers.reduce((acc, u) => acc + (u.walletBalance || 0), 0);
     const visitsToday    = allUsers.reduce((acc, u) => acc + todayStoreVisitsFor(u), 0);
     const totalVisits    = allUsers.reduce((acc, u) => acc + totalStoreVisitsFor(u), 0);
+    const totalViews     = allUsers.reduce((acc, u) => acc + totalStoreViewsFor(u), 0);
     const pendingOrders  = orders.filter(o => ["pending", "pending_payment", "payment_pending", "awaiting_seller_fulfillment", "awaiting_admin_confirmation"].includes(o.status)).length;
     const deliveredOrders = orders.filter(o => o.status === "delivered").length;
     const topStoreTraffic = [...allUsers]
-        .map(u => ({ ...u, visitsToday: todayStoreVisitsFor(u), totalVisits: totalStoreVisitsFor(u) }))
-        .filter(u => u.visitsToday > 0 || u.totalVisits > 0)
-        .sort((a, b) => b.visitsToday - a.visitsToday || b.totalVisits - a.totalVisits)
+        .map(u => ({
+            ...u,
+            visitsToday: todayStoreVisitsFor(u),
+            totalVisits: totalStoreVisitsFor(u),
+            totalViews: totalStoreViewsFor(u),
+            zenadViews: zenadMetrics.byUser[u.id]?.views || 0,
+            zenadVisits: zenadMetrics.byUser[u.id]?.visits || 0,
+            zenadSales: zenadMetrics.byUser[u.id]?.sales || 0,
+        }))
+        .filter(u => u.visitsToday > 0 || u.totalVisits > 0 || u.totalViews > 0 || u.zenadViews > 0 || u.zenadVisits > 0 || u.zenadSales > 0)
+        .sort((a, b) => b.visitsToday - a.visitsToday || (b.totalViews + b.zenadViews) - (a.totalViews + a.zenadViews) || (b.totalVisits + b.zenadVisits) - (a.totalVisits + a.zenadVisits))
         .slice(0, 6);
     const tableOrders = practiceOrders.length ? [...orders, ...practiceOrders].sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)) : orders;
     const shipAllPractice = async (from: string, to: string) => {
@@ -563,12 +651,20 @@ export default function AdminDashboard() {
             </div>
 
             {/* ── KPI strip ── */}
-            <div className="grid grid-cols-2 xl:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-3">
                 <KpiCard label="Total Users"    value={allUsers.length}                         icon={Users}       accent="blue"    sub="Registered accounts" />
-                <KpiCard label="Total Revenue"  value={`$${totalRevenue.toLocaleString()}`}     icon={DollarSign}  accent="emerald" sub="All-time order volume" />
+                <KpiCard label="Order Volume"  value={`$${totalRevenue.toLocaleString()}`}     icon={DollarSign}  accent="emerald" sub="All-time order value" />
+                <KpiCard label="Sales Received" value={`$${salesReceived.toLocaleString()}`}    icon={TrendingUp}  accent="emerald" sub="Confirmed paid orders" />
+                <KpiCard label="Sales This Month" value={`$${salesAndProfitThisMonth.sales.toLocaleString()}`} icon={DollarSign} accent="emerald" sub="Confirmed payments this month" />
+                <KpiCard label="Merchant Profit This Month" value={`$${salesAndProfitThisMonth.profit.toLocaleString()}`} icon={TrendingUp} accent="blue" sub="Profit on paid orders this month" />
                 <KpiCard label="Pending Orders" value={pendingOrders}                           icon={ShoppingBag} accent="amber"   sub="Need action" badge={pendingOrders > 0 ? "Action" : undefined} />
                 <KpiCard label="KYC Queue"      value={kycRequests.length}                      icon={ShieldCheck} accent={kycRequests.length > 0 ? "amber" : "purple"} sub="Awaiting review" />
                 <KpiCard label="Visits Today"   value={visitsToday.toLocaleString()}             icon={Eye}         accent="purple"  sub="Store traffic today" />
+                <KpiCard label="Total Views"    value={totalViews.toLocaleString()}              icon={Eye}         accent="purple"  sub="Recorded product/store views" />
+                <KpiCard label="Total Visits"   value={totalVisits.toLocaleString()}             icon={Users}       accent="blue"    sub="Recorded store visits" />
+                <KpiCard label="Zenad Views"    value={zenadMetrics.views.toLocaleString()}       icon={Eye}         accent="purple"  sub="Views added in Zenad AI" />
+                <KpiCard label="Zenad Visits"   value={zenadMetrics.visits.toLocaleString()}      icon={Users}       accent="blue"    sub="Visits added in Zenad AI" />
+                <KpiCard label="Zenad Sales"    value={zenadMetrics.sales.toLocaleString()}       icon={TrendingUp}  accent="emerald" sub="Conversions recorded in Zenad AI" />
                 <KpiCard label="Products"       value={allProducts.length}                      icon={Package}     accent="purple"  sub="In catalogue" />
             </div>
 
@@ -722,7 +818,10 @@ export default function AdminDashboard() {
                                         </div>
                                         <div className="text-right shrink-0">
                                             <p className="text-xs font-bold text-violet-300">{u.visitsToday.toLocaleString()} today</p>
-                                            <p className="text-[10px] text-sky-300">{u.totalVisits.toLocaleString()} total</p>
+                                            <p className="text-[10px] text-sky-300">{u.totalViews.toLocaleString()} Shoplinea views · {u.totalVisits.toLocaleString()} visits</p>
+                                            {(u.zenadViews > 0 || u.zenadVisits > 0 || u.zenadSales > 0) && (
+                                                <p className="text-[10px] text-indigo-300">{u.zenadViews.toLocaleString()} Zenad views · {u.zenadVisits.toLocaleString()} visits · {u.zenadSales.toLocaleString()} sales</p>
+                                            )}
                                         </div>
                                     </div>
                                 ))}

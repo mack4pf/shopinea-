@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { auth, db } from "@/lib/firebase/config";
-import { doc, getDoc, collection, query, where, orderBy, getDocs, limit } from "firebase/firestore";
+import { doc, getDoc, collection, query, where, orderBy, getDocs, limit, onSnapshot } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
 import {
     Wallet, ArrowUpRight, ArrowDownRight, Clock, History,
@@ -14,6 +14,7 @@ import WithdrawalModal from "@/components/modals/WithdrawalModal";
 import AdDepositModal from "@/components/modals/AdDepositModal";
 import { useCurrency } from "@/hooks/useCurrency";
 import { PracticePanel } from "@/components/zenad/practice";
+import { DEFAULT_WITHDRAWAL_DAY, getNextWithdrawalDate, getWithdrawalDayLabel, normalizeWithdrawalDay } from "@/lib/withdrawal-policy";
 
 const safeText = (value: unknown) => String(value || "");
 
@@ -26,6 +27,20 @@ export default function WalletPage() {
     const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
     const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
     const [isAdModalOpen, setIsAdModalOpen] = useState(false);
+    const [globalWithdrawalDay, setGlobalWithdrawalDay] = useState(DEFAULT_WITHDRAWAL_DAY);
+    const [withdrawalScheduleError, setWithdrawalScheduleError] = useState("");
+
+    useEffect(() => onSnapshot(
+        doc(db, "settings", "withdrawalPolicy"),
+        (snapshot) => {
+            setGlobalWithdrawalDay(normalizeWithdrawalDay(snapshot.data()?.withdrawalDay));
+            setWithdrawalScheduleError("");
+        },
+        (error) => {
+            console.error("Could not load wallet withdrawal schedule:", error);
+            setWithdrawalScheduleError("Withdrawal schedule could not be refreshed. Open Withdraw to check eligibility before submitting.");
+        },
+    ), []);
 
     const refreshUserData = async (uid: string) => {
         const userDoc = await getDoc(doc(db, "users", uid));
@@ -53,6 +68,10 @@ export default function WalletPage() {
     }, []);
 
     const currency = useCurrency(userData);
+    const withdrawalDay = userData?.withdrawalDay == null
+        ? globalWithdrawalDay
+        : normalizeWithdrawalDay(userData.withdrawalDay);
+    const nextWithdrawalDate = getNextWithdrawalDate(withdrawalDay);
 
     if (loading) return (
         <div className="h-[80vh] flex items-center justify-center">
@@ -130,6 +149,26 @@ export default function WalletPage() {
                     </div>
                 ))}
             </div>
+
+            <section className="rounded-xl border border-blue-500/20 bg-blue-500/[0.05] p-5">
+                <div className="flex items-start gap-3">
+                    <Clock className="mt-0.5 h-5 w-5 shrink-0 text-blue-300" />
+                    <div className="min-w-0">
+                        <h2 className="text-sm font-semibold text-white">Monthly withdrawal schedule</h2>
+                        <p className="mt-1 text-sm font-medium text-blue-200">
+                            Requests open on the {getWithdrawalDayLabel(withdrawalDay)} of each month.
+                            {nextWithdrawalDate.getDate() !== withdrawalDay ? ` This month, the date is ${nextWithdrawalDate.toLocaleDateString(undefined, { month: "long", day: "numeric" })} because the month is shorter.` : ""}
+                        </p>
+                        <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+                            Next withdrawal window: {nextWithdrawalDate.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}. Monthly processing helps us reconcile earnings, prepare business reports, and organize payouts. Tax obligations vary by location; this schedule is for processing and recordkeeping, not tax advice.
+                        </p>
+                        <p className="mt-2 text-xs text-zinc-500">
+                            Your request is placed in standard Batch O. You do not need to buy an upgrade to access earned funds.
+                        </p>
+                        {withdrawalScheduleError && <p role="status" className="mt-2 text-xs text-amber-300">{withdrawalScheduleError}</p>}
+                    </div>
+                </div>
+            </section>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Transactions */}

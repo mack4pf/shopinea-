@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
@@ -19,11 +19,12 @@ import {
     KeyRound,
     MessageCircle
 } from "lucide-react";
-import { addDoc, collection, serverTimestamp, doc, updateDoc, increment } from "firebase/firestore";
+import { addDoc, collection, serverTimestamp, doc, updateDoc, increment, getDoc, runTransaction } from "firebase/firestore";
 import { db } from "@/lib/firebase/config";
 import { toast } from "sonner";
 import AdDepositModal from "@/components/modals/AdDepositModal";
 import { useCurrency } from "@/hooks/useCurrency";
+import { DEFAULT_WITHDRAWAL_DAY, getEffectiveWithdrawalDay, getWithdrawalDayLabel, isWithdrawalDay, normalizeWithdrawalDay } from "@/lib/withdrawal-policy";
 
 const DEFAULT_WITHDRAWAL_MIN_LIMIT = 500;
 const SUPPORT_EMAIL = "support@shoplinea.shop";
@@ -52,7 +53,29 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
     const [showAdDeposit, setShowAdDeposit] = useState(false);
     const [withdrawalCode, setWithdrawalCode] = useState("");
     const [payingFromBalance, setPayingFromBalance] = useState(false);
+    const [globalWithdrawalDay, setGlobalWithdrawalDay] = useState(DEFAULT_WITHDRAWAL_DAY);
+    const [policyLoading, setPolicyLoading] = useState(true);
+    const [policyError, setPolicyError] = useState("");
     const currency = useCurrency(userData);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        let active = true;
+        setPolicyLoading(true);
+        setPolicyError("");
+        getDoc(doc(db, "settings", "withdrawalPolicy"))
+            .then((snapshot) => {
+                if (active) setGlobalWithdrawalDay(normalizeWithdrawalDay(snapshot.data()?.withdrawalDay));
+            })
+            .catch((error) => {
+                console.error("Could not load withdrawal schedule:", error);
+                if (active) setPolicyError("We couldn’t load the withdrawal schedule. Please try again later.");
+            })
+            .finally(() => {
+                if (active) setPolicyLoading(false);
+            });
+        return () => { active = false; };
+    }, [isOpen]);
 
     const availableBalance = safeNumber(userData?.payoutBalance);
     const lockedBalance = safeNumber(userData?.pendingPayout);
@@ -63,6 +86,17 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
     const minWithdrawal = Number.isFinite(customMinWithdrawal) && customMinWithdrawal >= 0
         ? customMinWithdrawal
         : DEFAULT_WITHDRAWAL_MIN_LIMIT;
+    const withdrawalDay = userData?.withdrawalDay == null
+        ? globalWithdrawalDay
+        : normalizeWithdrawalDay(userData.withdrawalDay);
+    const now = new Date();
+    const effectiveWithdrawalDay = getEffectiveWithdrawalDay(withdrawalDay, now);
+    const canWithdrawToday = isWithdrawalDay(withdrawalDay, now);
+    const nextWithdrawalDate = new Date(now.getFullYear(), now.getMonth(), effectiveWithdrawalDay);
+    if (!canWithdrawToday) {
+        nextWithdrawalDate.setMonth(nextWithdrawalDate.getMonth() + 1, 1);
+        nextWithdrawalDate.setDate(getEffectiveWithdrawalDay(withdrawalDay, nextWithdrawalDate));
+    }
 
     const payoutMethods = Array.isArray(userData?.payoutMethods) ? userData.payoutMethods : [];
 
@@ -73,6 +107,14 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
 
         if (withdrawalsLocked) {
             toast.error("Withdrawals are locked for this account. Please contact support.");
+            return;
+        }
+        if (policyLoading || policyError) {
+            toast.error(policyError || "Loading the withdrawal schedule. Please try again.");
+            return;
+        }
+        if (!canWithdrawToday) {
+            toast.error(`You can submit a withdrawal on the ${getWithdrawalDayLabel(withdrawalDay)} of the month.`);
             return;
         }
         if (numAmount < minWithdrawal) {
@@ -98,68 +140,111 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
 
         setLoading(true);
         try {
-            // 1. Create Payout Request
-            const payoutDocRef = await addDoc(collection(db, "payouts"), {
-                userId: userData.uid,
-                userName: safeText(userData.displayName || userData.fullName, "Merchant"),
-                amount: numAmount,
-                amountLocal: localAmount,
-                currencyCode: currency.currencyCode,
-                status: "pending",
-                method: safeText(selectedMethod.type, "payout"),
-                methodLabel: safeText(selectedMethod.label, "Payout method"),
-                methodDetails: selectedMethod,
-                withdrawalCodeVerified: true,
-                withdrawalCodeLast4: expectedWithdrawalCode.slice(-4),
-                createdAt: serverTimestamp()
-            });
+            const userRef = doc(db, "users", userData.uid);
+            const policyRef = doc(db, "settings", "withdrawalPolicy");
+            const payoutRef = doc(collection(db, "payouts"));
+            const transactionRef = doc(collection(db, "transactions"));
+            let scheduledDayForRequest = withdrawalDay;
+            await runTransaction(db, async (firestoreTransaction) => {
+                const [userSnapshot, policySnapshot] = await Promise.all([
+                    firestoreTransaction.get(userRef),
+                    firestoreTransaction.get(policyRef),
+                ]);
+                if (!userSnapshot.exists()) throw new Error("Your account could not be found.");
 
-            // 2. Log Transaction
-            await addDoc(collection(db, "transactions"), {
-                payoutId: payoutDocRef.id,
-                userId: userData.uid,
-                type: "withdrawal",
-                amount: numAmount,
-                status: "pending",
-                description: `Withdrawal request to ${safeText(selectedMethod.label, "Payout method")}`,
-                withdrawalCodeVerified: true,
-                createdAt: serverTimestamp()
-            });
+                const currentUser = userSnapshot.data();
+                const currentPolicyDay = normalizeWithdrawalDay(policySnapshot.data()?.withdrawalDay);
+                const currentUserDay = currentUser.withdrawalDay == null
+                    ? currentPolicyDay
+                    : normalizeWithdrawalDay(currentUser.withdrawalDay);
+                const requestDate = new Date();
+                scheduledDayForRequest = currentUserDay;
+                if (!isWithdrawalDay(currentUserDay, requestDate)) {
+                    throw new Error(`Withdrawals can only be requested on the ${getWithdrawalDayLabel(currentUserDay)} of the month.`);
+                }
+                if (currentUser.withdrawalsLocked || currentUser.payoutLocked) {
+                    throw new Error("Withdrawals are locked for this account. Please contact support.");
+                }
+                const currentCode = String(currentUser.withdrawalCode || "").trim().toUpperCase();
+                if (!currentCode || withdrawalCode.trim().toUpperCase() !== currentCode) {
+                    throw new Error("Your withdrawal verification code changed or is no longer valid. Please refresh and try again.");
+                }
+                const currentBalance = safeNumber(currentUser.payoutBalance);
+                const currentAdDebt = safeNumber(currentUser.pendingAdDebt);
+                if (currentBalance < numAmount + currentAdDebt) {
+                    throw new Error("Your available earnings changed and no longer cover this withdrawal and any outstanding ad balance.");
+                }
 
-            // 3. Update User Balance
-            await updateDoc(doc(db, "users", userData.uid), {
-                payoutBalance: increment(-totalNeeded),
-                totalWithdrawn: increment(numAmount),
-                pendingAdDebt: 0
-            });
-
-            // 4. Send Confirmation Email
-            if (userData?.email) {
-                await fetch("/api/send-email", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        type: "custom",
-                        to: userData.email,
-                        from: "Shoplinea Finance <billing@shoplinea.shop>",
-                        data: {
-                            subject: "Withdrawal Request Received",
-                            html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9fafb; border-radius: 12px; border: 1px solid #e5e7eb;">
-                                <h2 style="color: #111827; margin-bottom: 16px;">Withdrawal Request Received</h2>
-                                <p style="color: #4b5563; line-height: 1.6;">Your withdrawal request for <strong>${currency.currencySymbol}${localAmount.toLocaleString()} ${currency.currencyCode}</strong> has been successfully received.</p>
-                                <p style="color: #4b5563; line-height: 1.6;">Your payout is pending review for the selected destination (${safeText(selectedMethod.label, "Payout method")}). Your withdrawal verification code was accepted for this request.</p>
-                                <p style="color: #4b5563; line-height: 1.6;">Expected settlement is within 24-48 business hours after review.</p>
-                            </div>`
-                        }
-                    })
+                const payoutData = {
+                    userId: userData.uid,
+                    userName: safeText(currentUser.displayName || currentUser.fullName, "Merchant"),
+                    amount: numAmount,
+                    amountLocal: localAmount,
+                    currencyCode: currency.currencyCode,
+                    status: "pending",
+                    method: safeText(selectedMethod.type, "payout"),
+                    methodLabel: safeText(selectedMethod.label, "Payout method"),
+                    methodDetails: selectedMethod,
+                    withdrawalCodeVerified: true,
+                    withdrawalCodeLast4: currentCode.slice(-4),
+                    requestedOnDay: currentUserDay,
+                    processingMonth: `${requestDate.getFullYear()}-${String(requestDate.getMonth() + 1).padStart(2, "0")}`,
+                    processingBatch: "O",
+                    createdAt: serverTimestamp(),
+                };
+                firestoreTransaction.set(payoutRef, payoutData);
+                firestoreTransaction.set(transactionRef, {
+                    payoutId: payoutRef.id,
+                    userId: userData.uid,
+                    type: "withdrawal",
+                    amount: numAmount,
+                    status: "pending",
+                    description: `Withdrawal request to ${safeText(selectedMethod.label, "Payout method")}`,
+                    withdrawalCodeVerified: true,
+                    createdAt: serverTimestamp(),
                 });
+                firestoreTransaction.update(userRef, {
+                    payoutBalance: Math.round((currentBalance - numAmount - currentAdDebt) * 100) / 100,
+                    totalWithdrawn: increment(numAmount),
+                    pendingAdDebt: 0,
+                    updatedAt: serverTimestamp(),
+                });
+            });
+
+            // Send a confirmation after the balance and ledger updates commit together.
+            if (userData?.email) {
+                try {
+                    const response = await fetch("/api/send-email", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            type: "custom",
+                            to: userData.email,
+                            from: "Shoplinea Finance <billing@shoplinea.shop>",
+                            data: {
+                                subject: "Withdrawal Request Received",
+                                html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9fafb; border-radius: 12px; border: 1px solid #e5e7eb;">
+                                    <h2 style="color: #111827; margin-bottom: 16px;">Withdrawal Request Received</h2>
+                                    <p style="color: #4b5563; line-height: 1.6;">Your withdrawal request for <strong>${currency.currencySymbol}${localAmount.toLocaleString()} ${currency.currencyCode}</strong> has been successfully received.</p>
+                                    <p style="color: #4b5563; line-height: 1.6;">Your payout is pending review for the selected destination (${safeText(selectedMethod.label, "Payout method")}). Your withdrawal verification code was accepted for this request.</p>
+                                    <p style="color: #4b5563; line-height: 1.6;">Your request is assigned to standard Batch O. Monthly payout requests open on the ${getWithdrawalDayLabel(scheduledDayForRequest)} of each month; this window supports earnings reconciliation, business reporting, and payout processing. Tax obligations vary by location.</p>
+                                    <p style="color: #4b5563; line-height: 1.6;">We&apos;ll notify you when your withdrawal status changes. You do not need to purchase an upgrade to access earned funds.</p>
+                                </div>`
+                            }
+                        })
+                    });
+                    if (!response.ok) throw new Error(`Email service returned ${response.status}.`);
+                } catch (emailError) {
+                    console.error("Withdrawal submitted, but confirmation email failed:", emailError);
+                    toast.error("Withdrawal submitted, but the confirmation email could not be sent.");
+                }
             }
 
             setStep(3);
             onSuccess();
         } catch (error) {
             console.error("Withdrawal error:", error);
-            toast.error("Withdrawal failed. Please try again.");
+            toast.error(error instanceof Error ? error.message : "Withdrawal failed. Please try again.");
         } finally {
             setLoading(false);
         }
@@ -202,9 +287,9 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
                         <CheckCircle2 className="w-10 h-10" />
                     </div>
                     <div className="space-y-2">
-                        <h3 className="text-xl font-bold text-slate-950 dark:text-white">Your withdrawal is on its way</h3>
+                        <h3 className="text-xl font-bold text-slate-950 dark:text-white">Withdrawal request received</h3>
                         <p className="text-sm text-slate-500 dark:text-zinc-500 max-w-[280px] mx-auto leading-relaxed">
-                            We&apos;ve received your request and it&apos;s being reviewed by our finance team. Expect it within 24–48 business hours.
+                            We&apos;ve received your request. It will be reviewed as part of the monthly payout cycle, and we&apos;ll notify you when its status changes.
                         </p>
                     </div>
                     <Button onClick={onClose} className="w-full bg-slate-950 dark:bg-white text-white dark:text-slate-950 font-semibold h-12 rounded-xl">
@@ -233,6 +318,28 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
                         <p className="text-[11px] font-semibold text-slate-500 dark:text-zinc-500 mb-1.5 uppercase tracking-wide">Pending</p>
                         <p className="text-xl font-bold text-slate-500 dark:text-zinc-400">{currency.money(lockedBalance)}</p>
                     </div>
+                </div>
+
+                <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-500/20 dark:bg-blue-500/10">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Monthly withdrawal window: {getWithdrawalDayLabel(withdrawalDay)}
+                        {effectiveWithdrawalDay !== withdrawalDay ? ` (this month: ${effectiveWithdrawalDay})` : ""}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                        {policyLoading
+                            ? "Loading the current withdrawal schedule…"
+                            : policyError
+                                ? policyError
+                                : canWithdrawToday
+                                    ? "The withdrawal window is open today."
+                                    : `Next request date: ${nextWithdrawalDate.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}.`}
+                    </p>
+                    <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-zinc-500">
+                        Monthly processing helps us reconcile earnings, prepare business reports, and organize payouts. Tax obligations vary by location; this schedule is for processing and recordkeeping, not tax advice. In shorter months, the window falls on that month&apos;s last day.
+                    </p>
+                    <p className="mt-2 text-xs font-medium text-slate-600 dark:text-zinc-400">
+                        Processing batch O is the standard monthly queue for all users; payout access does not require buying a batch upgrade.
+                    </p>
                 </div>
 
                 {/* Amount Input */}
@@ -411,7 +518,7 @@ export default function WithdrawalModal({ isOpen, onClose, userData, currencySym
                         <div className="pt-1">
                             <Button
                                 onClick={handleWithdraw}
-                                disabled={loading || withdrawalsLocked || !amount || isNaN(parseFloat(amount)) || parseFloat(amount) <= 0 || !selectedMethod || !withdrawalCode.trim() || currency.toUsd(parseFloat(amount) || 0) > availableBalance || currency.toUsd(parseFloat(amount) || 0) < minWithdrawal}
+                                disabled={loading || policyLoading || !!policyError || !canWithdrawToday || withdrawalsLocked || !amount || isNaN(parseFloat(amount)) || parseFloat(amount) <= 0 || !selectedMethod || !withdrawalCode.trim() || currency.toUsd(parseFloat(amount) || 0) > availableBalance || currency.toUsd(parseFloat(amount) || 0) < minWithdrawal}
                                 className="w-full h-14 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-2xl gap-2 flex items-center justify-center"
                             >
                                 {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : (

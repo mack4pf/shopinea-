@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { db, auth } from "@/lib/firebase/config";
-import { collection, query, getDocs, orderBy, updateDoc, doc, increment, where, serverTimestamp, getDoc, addDoc, writeBatch } from "firebase/firestore";
+import { collection, query, getDocs, orderBy, updateDoc, doc, increment, where, serverTimestamp, getDoc, addDoc, writeBatch, setDoc } from "firebase/firestore";
 import { 
     ShieldCheck, 
     Box, 
@@ -35,6 +35,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { onAuthStateChanged } from "firebase/auth";
 import { cn } from "@/lib/utils";
+import { DEFAULT_WITHDRAWAL_DAY, normalizeWithdrawalDay } from "@/lib/withdrawal-policy";
 
 export default function EscrowOpsPage() {
     const [orders, setOrders] = useState<any[]>([]);
@@ -44,6 +45,8 @@ export default function EscrowOpsPage() {
     const [processingId, setProcessingId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [randomAmount, setRandomAmount] = useState<number>(5);
+    const [withdrawalDayInput, setWithdrawalDayInput] = useState(String(DEFAULT_WITHDRAWAL_DAY));
+    const [savingWithdrawalPolicy, setSavingWithdrawalPolicy] = useState(false);
 
     const fetchData = async () => {
         try {
@@ -68,6 +71,9 @@ export default function EscrowOpsPage() {
             const subSnap = await getDocs(query(collection(db, "subscription_requests"), where("status", "==", "pending"), orderBy("createdAt", "desc")));
             setSubscriptionRequests(subSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
 
+            const policySnap = await getDoc(doc(db, "settings", "withdrawalPolicy"));
+            setWithdrawalDayInput(String(normalizeWithdrawalDay(policySnap.data()?.withdrawalDay)));
+
         } catch (err) {
             console.error(err);
             toast.error("Failed to fetch escrow operations.");
@@ -91,6 +97,28 @@ export default function EscrowOpsPage() {
         });
         return () => unsub();
     }, []);
+
+    const saveWithdrawalPolicy = async () => {
+        const day = Number(withdrawalDayInput);
+        if (!Number.isInteger(day) || day < 1 || day > 31) {
+            toast.error("Choose a withdrawal day from 1 to 31.");
+            return;
+        }
+        setSavingWithdrawalPolicy(true);
+        try {
+            await setDoc(doc(db, "settings", "withdrawalPolicy"), {
+                withdrawalDay: day,
+                updatedAt: serverTimestamp(),
+                updatedBy: auth.currentUser?.uid || null,
+            }, { merge: true });
+            toast.success(`Global withdrawal window set to day ${day} of each month.`);
+        } catch (error) {
+            console.error("Could not save global withdrawal schedule:", error);
+            toast.error("Could not save the global withdrawal schedule.");
+        } finally {
+            setSavingWithdrawalPolicy(false);
+        }
+    };
 
     // Grouping Logic
     const groupedOrders = useMemo(() => {
@@ -387,6 +415,39 @@ export default function EscrowOpsPage() {
                 </div>
             </div>
 
+            <section className="rounded-xl border border-blue-500/20 bg-blue-500/[0.05] p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                    <Clock className="mt-0.5 h-5 w-5 shrink-0 text-blue-300" />
+                    <div>
+                        <h2 className="text-sm font-semibold text-white">Global monthly withdrawal date</h2>
+                        <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-400">
+                            New and unmodified accounts use this day. You can set an individual override in Admin → Users. In months without the selected calendar day, requests open on that month&apos;s last day. Monthly reconciliation supports payout processing and business reporting; tax rules vary by location.
+                        </p>
+                    </div>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <select
+                        value={withdrawalDayInput}
+                        onChange={(event) => setWithdrawalDayInput(event.target.value)}
+                        disabled={savingWithdrawalPolicy}
+                        className="h-10 rounded-lg border border-white/[0.08] bg-zinc-900 px-3 text-sm text-white disabled:opacity-60"
+                    >
+                        {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
+                            <option key={day} value={day}>{day}</option>
+                        ))}
+                    </select>
+                    <span className="text-xs text-zinc-400">day of each month (default: 31)</span>
+                    <button
+                        type="button"
+                        onClick={saveWithdrawalPolicy}
+                        disabled={savingWithdrawalPolicy}
+                        className="h-10 rounded-lg bg-blue-600 px-4 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                        {savingWithdrawalPolicy ? "Saving…" : "Save global date"}
+                    </button>
+                </div>
+            </section>
+
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Order Releases - Left 2 Columns */}
                 <div className="lg:col-span-2 space-y-5">
@@ -528,6 +589,7 @@ export default function EscrowOpsPage() {
                                             <div>
                                                 <p className="text-sm font-medium text-white">{p.userName}</p>
                                                 <p className="text-xs text-zinc-500">{p.method?.toUpperCase()}</p>
+                                                <p className="mt-1 text-[10px] text-blue-300">Batch {p.processingBatch || "O"} · {p.processingMonth || "Monthly queue"}</p>
                                             </div>
                                             <p className="text-sm font-semibold text-white">${p.amount?.toLocaleString()}</p>
                                         </div>

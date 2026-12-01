@@ -50,6 +50,7 @@ import { useState, useEffect } from "react";
 import { SUBSCRIPTION_PLANS, getPlanExpiryDate, getSubscriptionPlan } from "@/lib/plans";
 import { formatNumber, formatPercent } from "@/lib/currency";
 import { getStoreSubdomainUrl } from "@/lib/site";
+import { DEFAULT_WITHDRAWAL_DAY, normalizeWithdrawalDay } from "@/lib/withdrawal-policy";
 
 const ADMIN_PAYMENT_PLANS = SUBSCRIPTION_PLANS;
 
@@ -62,7 +63,7 @@ const numberValue = (value: unknown) => {
     return Number.isFinite(next) ? next : 0;
 };
 const todayStoreVisitsFor = (user: any) => numberValue(user?.dailyStoreVisits?.[todayAnalyticsKey()]);
-const totalStoreVisitsFor = (user: any) => numberValue(user?.storeVisits || user?.storeViews || user?.impressions || user?.stats?.views);
+const totalStoreVisitsFor = (user: any) => numberValue(user?.storeVisits || user?.stats?.visits);
 const totalOrdersFor = (user: any) => numberValue(user?.totalOrders || user?.stats?.orders || user?.stats?.sales);
 const runningAdCountFor = (user: any) => numberValue(user?.adStats?.active);
 const reviewingAdCountFor = (user: any) => numberValue(user?.adStats?.reviewing);
@@ -219,6 +220,8 @@ export default function UserMatrixPage() {
     const [userCustomStoreRequests, setUserCustomStoreRequests] = useState<any[]>([]);
     const [lockSavingField, setLockSavingField] = useState<string | null>(null);
     const [withdrawalMinInput, setWithdrawalMinInput] = useState("");
+    const [withdrawalDayInput, setWithdrawalDayInput] = useState("");
+    const [savingWithdrawalDay, setSavingWithdrawalDay] = useState(false);
     const [withdrawalCodeInput, setWithdrawalCodeInput] = useState("");
     const [savingWithdrawalMin, setSavingWithdrawalMin] = useState(false);
     const [savingWithdrawalCode, setSavingWithdrawalCode] = useState(false);
@@ -362,6 +365,7 @@ export default function UserMatrixPage() {
         setDeductionAmount("");
         setDeductionReason("");
         setWithdrawalMinInput(String(Number(user.withdrawalMinLimit ?? DEFAULT_WITHDRAWAL_MIN_LIMIT)));
+        setWithdrawalDayInput(user.withdrawalDay == null ? "" : String(normalizeWithdrawalDay(user.withdrawalDay)));
         setWithdrawalCodeInput(String(user.withdrawalCode || ""));
         setConversionRateInput(user.conversionRateOverride === undefined || user.conversionRateOverride === null ? "" : String(user.conversionRateOverride));
         setPaymentOverrides(paymentOverridesToForm(user.paymentAddressOverrides));
@@ -1177,6 +1181,36 @@ export default function UserMatrixPage() {
         }
     };
 
+    const saveWithdrawalDay = async () => {
+        if (!selectedUser) return;
+        const nextDay = withdrawalDayInput === "" ? null : Number(withdrawalDayInput);
+        if (nextDay !== null && (!Number.isInteger(nextDay) || nextDay < 1 || nextDay > 31)) {
+            toast.error("Choose a withdrawal day from 1 to 31, or use the global schedule.");
+            return;
+        }
+
+        setSavingWithdrawalDay(true);
+        try {
+            await updateDoc(doc(db, "users", selectedUser.id), {
+                withdrawalDay: nextDay,
+                withdrawalDayUpdatedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+            });
+            setSelectedUser({ ...selectedUser, withdrawalDay: nextDay });
+            setUsers((previous) => previous.map((user) => user.id === selectedUser.id
+                ? { ...user, withdrawalDay: nextDay }
+                : user));
+            toast.success(nextDay === null
+                ? "This user now follows the global withdrawal date."
+                : `This user's withdrawal date is set to day ${nextDay}.`);
+        } catch (error) {
+            console.error("Could not save per-user withdrawal schedule:", error);
+            toast.error("Failed to update this user's withdrawal date.");
+        } finally {
+            setSavingWithdrawalDay(false);
+        }
+    };
+
     const generateWithdrawalCode = () => {
         const code = `WD-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
         setWithdrawalCodeInput(code);
@@ -1956,6 +1990,40 @@ export default function UserMatrixPage() {
                                         Save Limit
                                     </button>
                                 </div>
+                            </div>
+                            <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.05] p-4 space-y-3">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div>
+                                        <p className="text-xs font-semibold text-white">Monthly Withdrawal Date</p>
+                                        <p className="text-[10px] text-zinc-500">Set a per-user day or inherit the global schedule. Defaults to day {DEFAULT_WITHDRAWAL_DAY}.</p>
+                                    </div>
+                                    <span className="text-xs font-bold text-blue-300">
+                                        {selectedUser.withdrawalDay == null ? "Global schedule" : `Day ${normalizeWithdrawalDay(selectedUser.withdrawalDay)}`}
+                                    </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                                    <select
+                                        value={withdrawalDayInput}
+                                        onChange={(event) => setWithdrawalDayInput(event.target.value)}
+                                        disabled={savingWithdrawalDay}
+                                        className="h-10 rounded-lg border border-white/[0.08] bg-zinc-900 px-3 text-sm text-white disabled:opacity-60"
+                                    >
+                                        <option value="">Use global schedule</option>
+                                        {Array.from({ length: 31 }, (_, index) => index + 1).map((day) => (
+                                            <option key={day} value={day}>{day} of each month</option>
+                                        ))}
+                                    </select>
+                                    <button
+                                        type="button"
+                                        onClick={saveWithdrawalDay}
+                                        disabled={savingWithdrawalDay}
+                                        className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
+                                    >
+                                        {savingWithdrawalDay ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                                        Save Date
+                                    </button>
+                                </div>
+                                <p className="text-[10px] leading-relaxed text-zinc-500">When a month has fewer days than the selected date, the withdrawal window uses that month&apos;s last day.</p>
                             </div>
                             <div className="rounded-xl border border-lime-500/20 bg-lime-500/[0.06] p-4 space-y-3">
                                 <div className="flex items-center justify-between gap-3">
