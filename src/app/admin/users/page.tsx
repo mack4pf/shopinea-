@@ -320,10 +320,10 @@ export default function UserMatrixPage() {
             ]);
             const salesByUser: Record<string, { totalSales: number; totalProfit: number; totalOrders: number }> = {};
             const adsByUser: Record<string, { total: number; active: number; reviewing: number; completed: number }> = {};
+            const zenadByUser: Record<string, { views: number; visits: number; sales: number }> = {};
 
             ordersSnap.docs.forEach(orderDoc => {
                 const order = orderDoc.data();
-            const zenadByUser: Record<string, { views: number; visits: number; sales: number }> = {};
                 const userId = order.resellerId;
                 if (!userId) return;
                 if (!salesByUser[userId]) salesByUser[userId] = { totalSales: 0, totalProfit: 0, totalOrders: 0 };
@@ -341,24 +341,24 @@ export default function UserMatrixPage() {
                 if (status === "active") adsByUser[userId].active += 1;
                 if (status === "reviewing" || status === "scheduled") adsByUser[userId].reviewing += 1;
                 if (status === "completed") adsByUser[userId].completed += 1;
-            });
-
-            setUsers(usersList.map(user => ({
                 if (campaign.provider === "zenad_ai") {
                     if (!zenadByUser[userId]) zenadByUser[userId] = { views: 0, visits: 0, sales: 0 };
                     zenadByUser[userId].views += numberValue(campaign.zenadAdded?.views);
                     zenadByUser[userId].visits += numberValue(campaign.zenadAdded?.visits);
                     zenadByUser[userId].sales += numberValue(campaign.zenadAdded?.sales);
                 }
+            });
+
+            setUsers(usersList.map(user => ({
                 ...user,
                 totalSales: salesByUser[user.id]?.totalSales || 0,
                 totalProfit: salesByUser[user.id]?.totalProfit || 0,
                 totalOrders: salesByUser[user.id]?.totalOrders || 0,
                 adStats: adsByUser[user.id] || { total: 0, active: 0, reviewing: 0, completed: 0 },
+                zenadMetrics: zenadByUser[user.id] || { views: 0, visits: 0, sales: 0 },
             })));
         } catch (err) {
             console.error(err);
-                zenadMetrics: zenadByUser[user.id] || { views: 0, visits: 0, sales: 0 },
             toast.error("Failed to fetch user database.");
             setLoading(false);
         } finally {
@@ -1126,13 +1126,46 @@ export default function UserMatrixPage() {
     };
 
     useEffect(() => {
+        let unsubscribeCampaigns: (() => void) | null = null;
         const unsub = onAuthStateChanged(auth, async (u) => {
+            unsubscribeCampaigns?.();
+            unsubscribeCampaigns = null;
             if (u) {
                 const { getDoc, doc } = await import("firebase/firestore");
                 const userDoc = await getDoc(doc(db, "users", u.uid));
                 if (userDoc.exists() && userDoc.data()?.isAdmin) {
                     setIsAdmin(true);
                     fetchUsers();
+                    unsubscribeCampaigns = onSnapshot(
+                        query(collection(db, "campaigns"), where("provider", "==", "zenad_ai")),
+                        (snapshot) => {
+                            const metricsByUser: Record<string, { views: number; visits: number; sales: number }> = {};
+                            snapshot.docs.forEach((campaignDoc) => {
+                                const campaign = campaignDoc.data();
+                                const userId = typeof campaign.sellerId === "string" ? campaign.sellerId : "";
+                                if (!userId) return;
+                                const metrics = metricsByUser[userId] || { views: 0, visits: 0, sales: 0 };
+                                metrics.views += numberValue(campaign.zenadAdded?.views);
+                                metrics.visits += numberValue(campaign.zenadAdded?.visits);
+                                metrics.sales += numberValue(campaign.zenadAdded?.sales);
+                                metricsByUser[userId] = metrics;
+                            });
+                            const emptyMetrics = { views: 0, visits: 0, sales: 0 };
+                            setUsers((current) => current.map((user) => ({
+                                ...user,
+                                zenadMetrics: metricsByUser[user.id] || emptyMetrics,
+                            })));
+                            setSelectedUser((current: Record<string, unknown> | null) => {
+                                if (!current) return current;
+                                const userId = typeof current.id === "string" ? current.id : "";
+                                return { ...current, zenadMetrics: metricsByUser[userId] || emptyMetrics };
+                            });
+                        },
+                        (error) => {
+                            console.error("Live Zenad user metrics update failed:", error);
+                            toast.error("Live Zenad user metrics are unavailable. Refresh to retry.");
+                        },
+                    );
                 } else {
                     setIsAdmin(false);
                     if (typeof window !== 'undefined') window.location.href = '/admin/login';
@@ -1225,46 +1258,13 @@ export default function UserMatrixPage() {
             });
             setSelectedUser({ ...selectedUser, withdrawalDay: nextDay });
             setUsers((previous) => previous.map((user) => user.id === selectedUser.id
-        let unsubscribeCampaigns: (() => void) | null = null;
                 ? { ...user, withdrawalDay: nextDay }
-            unsubscribeCampaigns?.();
-            unsubscribeCampaigns = null;
                 : user));
             toast.success(nextDay === null
                 ? "This user now follows the global withdrawal date."
                 : `This user's withdrawal date is set to day ${nextDay}.`);
         } catch (error) {
             console.error("Could not save per-user withdrawal schedule:", error);
-                    unsubscribeCampaigns = onSnapshot(
-                        query(collection(db, "campaigns"), where("provider", "==", "zenad_ai")),
-                        (snapshot) => {
-                            const metricsByUser: Record<string, { views: number; visits: number; sales: number }> = {};
-                            snapshot.docs.forEach((campaignDoc) => {
-                                const campaign = campaignDoc.data();
-                                const userId = typeof campaign.sellerId === "string" ? campaign.sellerId : "";
-                                if (!userId) return;
-                                const metrics = metricsByUser[userId] || { views: 0, visits: 0, sales: 0 };
-                                metrics.views += numberValue(campaign.zenadAdded?.views);
-                                metrics.visits += numberValue(campaign.zenadAdded?.visits);
-                                metrics.sales += numberValue(campaign.zenadAdded?.sales);
-                                metricsByUser[userId] = metrics;
-                            });
-                            const emptyMetrics = { views: 0, visits: 0, sales: 0 };
-                            setUsers((current) => current.map((user) => ({
-                                ...user,
-                                zenadMetrics: metricsByUser[user.id] || emptyMetrics,
-                            })));
-                            setSelectedUser((current: Record<string, unknown> | null) => {
-                                if (!current) return current;
-                                const userId = typeof current.id === "string" ? current.id : "";
-                                return { ...current, zenadMetrics: metricsByUser[userId] || emptyMetrics };
-                            });
-                        },
-                        (error) => {
-                            console.error("Live Zenad user metrics update failed:", error);
-                            toast.error("Live Zenad user metrics are unavailable. Refresh to retry.");
-                        },
-                    );
             toast.error("Failed to update this user's withdrawal date.");
         } finally {
             setSavingWithdrawalDay(false);
