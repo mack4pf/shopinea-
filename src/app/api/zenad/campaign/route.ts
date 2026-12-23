@@ -87,6 +87,8 @@ export async function POST(request: Request) {
                 languages: ["English"],
                 partner: "Shoplinea",
                 storeName,
+                targetType: sourceProduct.targetType === "products" ? "products" : "store",
+                targetProducts: products,
                 // The store's products (name, price, https photo); each ad features one of them.
                 products: (Array.isArray(sourceProduct.items) ? sourceProduct.items : []).slice(0, 30)
                     .filter((p: any) => p && typeof p.name === "string" && p.name.trim())

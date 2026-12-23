@@ -2,10 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { auth, db } from "@/lib/firebase/config";
-import { addDoc, collection, doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
+import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
 import {
-    Package, Plus, Search, ExternalLink, Copy, Megaphone,
+    Package, Plus, Search, ExternalLink, Copy, Megaphone, ShoppingCart,
     TrendingUp, Loader2, Eye, Palette, LayoutTemplate, Save, ImageIcon, Trash2,
     Bot, Send, Crown, Clock, Globe, Download
 } from "lucide-react";
@@ -91,6 +91,8 @@ const hasMultiStorePlan = (userData: any) => getEffectiveMaxStores(userData) > 1
 export default function ProductsPage() {
     const [user, setUser] = useState<any>(null);
     const [userData, setUserData] = useState<any>(null);
+    const [orderRows, setOrderRows] = useState<any[]>([]);
+    const [zenadCampaignRows, setZenadCampaignRows] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState("");
     const [customizing, setCustomizing] = useState(false);
@@ -141,6 +143,17 @@ export default function ProductsPage() {
                         });
                     }
                     setUserData(data);
+                    try {
+                        const [ordersSnap, campaignsSnap] = await Promise.all([
+                            getDocs(query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid))),
+                            getDocs(query(collection(db, "campaigns"), where("sellerId", "==", firebaseUser.uid))),
+                        ]);
+                        setOrderRows(ordersSnap.docs.map((order) => ({ id: order.id, ...order.data() })));
+                        setZenadCampaignRows(campaignsSnap.docs.map((campaign) => ({ id: campaign.id, ...campaign.data() })));
+                    } catch (error) {
+                        console.error("Could not load product order and Zenad conversion counts:", error);
+                        toast.error("Product order counts are unavailable. Refresh to retry.");
+                    }
                     setStoreDraft({
                         storeName: data.storeName || "",
                         storeTagline: data.storeTagline || "",
@@ -442,6 +455,39 @@ export default function ProductsPage() {
     const activeStoreSlug = activeStore?.storeSlug || userData?.storeSlug || makeLegacyStoreSlug(user?.uid, activeStore?.storeName || userData?.storeName, "store");
     const activeSubdomainUrl = getStoreSubdomainUrl(activeStoreSlug);
     const products = Array.isArray(activeStore?.storeProducts) ? activeStore.storeProducts : [];
+    const storeHost = (() => {
+        try { return new URL(activeSubdomainUrl).hostname.toLowerCase(); }
+        catch { return ""; }
+    })();
+    const activeOrders = orderRows.filter((order) => !order.storeSlug || normalizeStoreSlug(order.storeSlug) === normalizeStoreSlug(activeStoreSlug));
+    const actualOrderCounts: Record<string, number> = {};
+    activeOrders.forEach((order) => {
+        const productId = typeof order.productId === "string" ? order.productId : "";
+        if (productId) actualOrderCounts[productId] = (actualOrderCounts[productId] || 0) + 1;
+    });
+    const activeZenadCampaigns = zenadCampaignRows.filter((campaign) => {
+        if (campaign.provider !== "zenad_ai") return false;
+        if (!campaign.destinationUrl) return activeStoreId === "primary";
+        try { return !storeHost || new URL(campaign.destinationUrl).hostname.toLowerCase() === storeHost; }
+        catch { return false; }
+    });
+    const zenadSalesCounts: Record<string, number> = {};
+    activeZenadCampaigns.forEach((campaign) => {
+        const sales = Math.max(0, Number(campaign.zenadAdded?.sales) || 0);
+        if (!sales) return;
+        const targetNames = campaign.targetType === "products"
+            ? (Array.isArray(campaign.productName) ? campaign.productName : [campaign.productName])
+                .filter((name: unknown): name is string => typeof name === "string")
+                .map((name: string) => name.trim().toLowerCase())
+            : [];
+        products.forEach((product: any) => {
+            const productName = String(product?.name || "").trim().toLowerCase();
+            if (campaign.targetType === "products" && !targetNames.includes(productName)) return;
+            if (!product?.id) return;
+            zenadSalesCounts[product.id] = (zenadSalesCounts[product.id] || 0) + sales;
+        });
+    });
+    const zenadConversionTotal = activeZenadCampaigns.reduce((sum, campaign) => sum + Math.max(0, Number(campaign.zenadAdded?.sales) || 0), 0);
     const maxStores = getEffectiveMaxStores(userData);
     const canCreateStore = hasMultiStorePlan(userData) && allStores.length < maxStores;
     const addProductsHref = activeStoreId === "primary" ? "/onboarding/reseller" : `/onboarding/reseller?storeId=${encodeURIComponent(activeStoreId)}`;
@@ -460,7 +506,8 @@ export default function ProductsPage() {
     const statCards = [
         { label: "Products", value: products.length },
         { label: "Out of Stock", value: products.filter((p: any) => (p.stock ?? getDefaultStock(p.id || p.name)) <= 0).length },
-        { label: "Orders", value: userData?.stats?.orders || 0 },
+        { label: "Orders", value: activeOrders.length },
+        { label: "Zenad ad conversions", value: zenadConversionTotal },
         { label: "Avg Margin", value: `${avgMargin}%` },
     ];
 
@@ -585,7 +632,7 @@ export default function ProductsPage() {
                         onChange={(e) => setSearchQuery(e.target.value)}
                     />
                 </div>
-                <div className="grid grid-cols-4 gap-3 lg:col-span-2">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5 lg:col-span-2">
                     {statCards.map((stat, i) => (
                         <div key={i} className="bg-white/[0.03] border border-white/[0.06] rounded-lg px-4 py-3 flex flex-col">
                             <span className="text-[11px] text-zinc-600 mb-1">{stat.label}</span>
@@ -868,6 +915,11 @@ export default function ProductsPage() {
                                     <div>
                                         <h3 className="text-sm font-semibold text-white truncate">{productName}</h3>
                                         <p className="text-xs text-zinc-600 mt-0.5">SKU: {productId.slice(-8).toUpperCase() || idx}</p>
+                                        <p className="mt-1 flex items-center gap-1 text-[11px] text-zinc-500">
+                                            <ShoppingCart className="h-3 w-3" />
+                                            {actualOrderCounts[productId] || 0} orders
+                                            {(zenadSalesCounts[productId] || 0) > 0 && ` · ${zenadSalesCounts[productId].toLocaleString()} Zenad ad conversions`}
+                                        </p>
                                     </div>
 
                                     {/* Pricing */}

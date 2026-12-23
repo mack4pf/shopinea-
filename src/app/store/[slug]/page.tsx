@@ -33,7 +33,7 @@ import Image from "next/image";
 import { cn } from "@/lib/utils";
 import { getDefaultStock } from "@/lib/catalog";
 import { useCurrency } from "@/hooks/useCurrency";
-import { makeLegacyStoreSlug, normalizeStoreSlug } from "@/lib/site";
+import { getStoreSubdomainUrl, makeLegacyStoreSlug, normalizeStoreSlug } from "@/lib/site";
 import { toast } from "sonner";
 
 const TEMPLATE_STYLES: Record<string, { page: string; hero: string; card: string; section: string; label: string }> = {
@@ -156,6 +156,7 @@ export default function StorePage() {
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedCategory, setSelectedCategory] = useState("All");
     const [orderCounts, setOrderCounts] = useState<Record<string, number>>({});
+    const [zenadSalesCounts, setZenadSalesCounts] = useState<Record<string, number>>({});
     const [productViewsMap, setProductViewsMap] = useState<Record<string, number>>({});
 
     // Modal State
@@ -358,10 +359,46 @@ export default function StorePage() {
                     const ordersSnap = await getDocs(query(collection(db, "orders"), where("resellerId", "==", uDoc.id)));
                     const counts: Record<string, number> = {};
                     ordersSnap.docs.forEach(d => {
-                        const pid = d.data().productId;
+                        const order = d.data();
+                        if (order.storeSlug && normalizeStoreSlug(order.storeSlug) !== requestedSlug) return;
+                        const pid = order.productId;
                         if (pid) counts[pid] = (counts[pid] || 0) + 1;
                     });
                     setOrderCounts(counts);
+
+                    const campaignsSnap = await getDocs(query(collection(db, "campaigns"), where("sellerId", "==", uDoc.id)));
+                    const zenadCounts: Record<string, number> = {};
+                    const products: any[] = Array.isArray(uData.storeProducts) ? uData.storeProducts : [];
+                    const storeHost = (() => {
+                        try { return new URL(getStoreSubdomainUrl(uData.storeSlug)).hostname.toLowerCase(); }
+                        catch { return ""; }
+                    })();
+                    campaignsSnap.docs.forEach((campaignDoc) => {
+                        const campaign = campaignDoc.data();
+                        const sales = Number(campaign.zenadAdded?.sales) || 0;
+                        if (campaign.provider !== "zenad_ai" || sales <= 0) return;
+                        if (typeof campaign.destinationUrl === "string" && campaign.destinationUrl) {
+                            try {
+                                if (storeHost && new URL(campaign.destinationUrl).hostname.toLowerCase() !== storeHost) return;
+                            } catch {
+                                return;
+                            }
+                        } else if (uData.additionalStoreId) {
+                            return;
+                        }
+                        const targetedNames = campaign.targetType === "products"
+                            ? (Array.isArray(campaign.productName) ? campaign.productName : [campaign.productName])
+                                .filter((name: unknown): name is string => typeof name === "string")
+                                .map((name: string) => name.trim().toLowerCase())
+                            : [];
+                        products.forEach((product) => {
+                            const productName = String(product?.name || product?.productName || "").trim().toLowerCase();
+                            const isTargeted = campaign.targetType !== "products" || targetedNames.includes(productName);
+                            if (!isTargeted || !product?.id) return;
+                            zenadCounts[product.id] = (zenadCounts[product.id] || 0) + sales;
+                        });
+                    });
+                    setZenadSalesCounts(zenadCounts);
 
                     // Read per-product view counts
                     const pvMap: Record<string, number> = uData.productViews || {};
@@ -447,10 +484,12 @@ export default function StorePage() {
         return productLabel.includes(searchQuery.toLowerCase()) && (selectedCategory === "All" || productCategory === selectedCategory);
     });
 
-    // Top sellers: products with the most orders
+    const salesCountFor = (product: any) => (orderCounts[product?.id] || 0) + (zenadSalesCounts[product?.id] || 0);
+
+    // Top sellers: products with the most recorded orders and Zenad conversions
     const topSellers = [...products]
-        .filter((p: any) => p && (orderCounts[p.id] || 0) > 0)
-        .sort((a: any, b: any) => (orderCounts[b.id] || 0) - (orderCounts[a.id] || 0))
+        .filter((p: any) => p && salesCountFor(p) > 0)
+        .sort((a: any, b: any) => salesCountFor(b) - salesCountFor(a))
         .slice(0, 4);
 
     const handleProductView = async (product: any) => {
@@ -717,10 +756,13 @@ export default function StorePage() {
                                                 {showSales && (
                                                     <span className="flex items-center gap-1 text-[9px] font-bold bg-white/90 border rounded-full px-2 py-0.5"
                                                         style={{ color: accentColor, borderColor: accentColor + '33' }}>
-                                                        <ShoppingCart className="w-2.5 h-2.5" /> {(orderCounts[product.id] || 0).toLocaleString()} sold
+                                                        <ShoppingCart className="w-2.5 h-2.5" /> {salesCountFor(product).toLocaleString()} sold
                                                     </span>
                                                 )}
                                             </div>
+                                            {showSales && (zenadSalesCounts[product.id] || 0) > 0 && (
+                                                <p className="mt-1 text-[9px] text-violet-600">Includes {zenadSalesCounts[product.id].toLocaleString()} Zenad ad conversions</p>
+                                            )}
                                             {showViews && (productViewsMap[product.id] || 0) > 0 && (
                                                 <div className="flex items-center gap-1 mt-1.5 text-[9px] text-zinc-400 font-medium">
                                                     <Eye className="w-2.5 h-2.5" /> {(productViewsMap[product.id] || 0).toLocaleString()} views
@@ -759,7 +801,8 @@ export default function StorePage() {
                                 <ProductCard 
                                     key={product.id} 
                                     product={product}
-                                    salesCount={orderCounts[product.id] || 0}
+                                    salesCount={salesCountFor(product)}
+                                    zenadSalesCount={zenadSalesCounts[product.id] || 0}
                                     viewCount={productViewsMap[product.id] || 0}
                                     cardRadius={template.card}
                                     layout={storeLayout}
@@ -894,7 +937,7 @@ export default function StorePage() {
     );
 }
 
-function ProductCard({ product, onInquiry, onBuyNow, onAddToCart, inCart = false, salesCount = 0, viewCount = 0, cardRadius = "rounded-2xl", layout = "grid", formattedPrice, showViews = true, showSales = true, showStock = true }: { product: any; onInquiry: () => void; onBuyNow: () => void; onAddToCart: () => void; inCart?: boolean; salesCount?: number; viewCount?: number; cardRadius?: string; layout?: string; formattedPrice: string; showViews?: boolean; showSales?: boolean; showStock?: boolean }) {
+function ProductCard({ product, onInquiry, onBuyNow, onAddToCart, inCart = false, salesCount = 0, zenadSalesCount = 0, viewCount = 0, cardRadius = "rounded-2xl", layout = "grid", formattedPrice, showViews = true, showSales = true, showStock = true }: { product: any; onInquiry: () => void; onBuyNow: () => void; onAddToCart: () => void; inCart?: boolean; salesCount?: number; zenadSalesCount?: number; viewCount?: number; cardRadius?: string; layout?: string; formattedPrice: string; showViews?: boolean; showSales?: boolean; showStock?: boolean }) {
     const [imageLoaded, setImageLoaded] = useState(false);
     const stock = Number(product.stock ?? getDefaultStock(product.id || product.name));
     const inStock = stock > 0;
@@ -939,6 +982,11 @@ function ProductCard({ product, onInquiry, onBuyNow, onAddToCart, inCart = false
                         <div className="px-2.5 py-1 bg-amber-500/90 backdrop-blur-md rounded-full text-[9px] font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                             <Flame className="w-3 h-3" />
                             {salesCount.toLocaleString()} sold
+                        </div>
+                    )}
+                    {showSales && zenadSalesCount > 0 && (
+                        <div className="rounded-full bg-white/90 px-2.5 py-1 text-[9px] font-semibold text-violet-700">
+                            Includes {zenadSalesCount.toLocaleString()} Zenad ad conversions
                         </div>
                     )}
                 </div>

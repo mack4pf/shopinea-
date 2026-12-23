@@ -47,13 +47,18 @@ export async function runZenadSync({ uid, apiKey, salesByCountry }: { uid: strin
             if (!r.id || known.has(String(r.id)) || ["draft", "awaiting_credit"].includes(r.status)) continue;
             const z: Triple = { views: n(r.zenadAdded?.views), visits: n(r.zenadAdded?.visits), sales: n(r.zenadAdded?.sales) };
             const platforms: string[] = Array.isArray(r.platforms) ? r.platforms : [];
+            const targetProducts = Array.isArray(r.targetProducts)
+                ? r.targetProducts.filter((name: unknown): name is string => typeof name === "string" && name.trim().length > 0).map((name: string) => name.trim())
+                : [];
+            const targetType = r.targetType === "products" && targetProducts.length ? "products" : "store";
             const ref = await addDoc(collection(db, "campaigns"), {
                 sellerId: uid, provider: "zenad_ai", zenadCampaignId: String(r.id), campaignName: r.name || "Zenad AI campaign",
-                targetType: "store", productName: "Store wide", platforms, platform: platforms[0] || "meta",
-                dailyBudget: n(r.dailyBudget), totalBudget: n(r.dailyBudget), durationDays: r.durationDays || null,
+                targetType, productName: targetType === "products" ? targetProducts : "Store wide", platforms, platform: platforms[0] || "meta",
+                dailyBudget: n(r.dailyBudget), totalBudget: n(r.dailyBudget) * (r.durationDays || 1), durationDays: r.durationDays || null,
                 startDate: String(r.launchedAt || r.createdAt || new Date().toISOString()).slice(0, 10), endDate: r.endsAt ? String(r.endsAt).slice(0, 10) : "",
                 status: zenadToShoplineaStatus(r.status), zenadStatus: r.status, zenadSpend: n(r.spendCents) / 100,
                 views: z.views, impressions: z.views, visits: z.visits, clicks: z.visits, conversions: z.sales, spend: 0, zenadAdded: z,
+                destinationUrl: typeof r.destinationUrl === "string" ? r.destinationUrl : "",
                 countryReach: Array.isArray(r.zenadCountries) ? r.zenadCountries : [], isPostpaid: false, createdAt: serverTimestamp(),
             });
             known.add(String(r.id));

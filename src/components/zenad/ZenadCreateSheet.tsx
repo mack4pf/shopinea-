@@ -77,8 +77,9 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
     const hasCredit = creditCents > 0;
     const budgetCents = Math.round((Number(dailyBudget) || 0) * 100);
     const coversOneDay = budgetCents > 0 && creditCents >= budgetCents;
-    const daysCovered = budgetCents > 0 ? Math.floor(creditCents / budgetCents) : 0;
     const totalCents = durationDays ? budgetCents * durationDays : null;
+    const requiredCents = totalCents ?? budgetCents;
+    const coversSelectedBudget = requiredCents > 0 && creditCents >= requiredCents;
 
     const togglePlatform = (key: string) => setPlatforms((list) => {
         if (list.includes(key)) return list.filter((p) => p !== key);
@@ -90,6 +91,11 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
     const submit = async () => {
         if (!uid) return;
         if (!hasCredit) { openBuy(); return; }
+        if (durationDays && !coversSelectedBudget) {
+            toast.error(`Add ${usd(requiredCents - creditCents)} more ad credit to cover the full campaign budget.`);
+            openBuy();
+            return;
+        }
         if (target === "products" && !products.length) { toast.error("Choose at least one product."); return; }
         if (!/^https?:\/\//i.test(storeUrl.trim())) { toast.error("Add the full store link, starting with https://"); return; }
         if (!platforms.length) { toast.error("Pick at least one platform."); return; }
@@ -111,6 +117,7 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
                 storeUrl: storeUrl.trim(), objective: goal, platforms, countries,
                 state: defaultState, city: defaultCity,
                 dailyBudget: Number(dailyBudget), durationDays,
+                targetType: target, targetProducts: products,
                 creativeBrief: { headline: name, primaryText: brief },
             });
             const campaignName = name.trim() || `${userData?.storeName || "Store"} · ${platforms.map((p) => platformMeta(p)?.name || p).join(", ")}`;
@@ -125,6 +132,7 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
                 totalBudget: totalCents ? totalCents / 100 : Number(dailyBudget),
                 dailyBudget: Number(dailyBudget),
                 durationDays: durationDays || null,
+                targetProducts: target === "products" ? products : [],
                 startDate: new Date().toISOString().slice(0, 10),
                 endDate: "",
                 status,
@@ -142,7 +150,7 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
             onCreated({ docId: ref.id, zenadCampaignId: data.campaignId, status: data.status, name: campaignName, platforms });
             setName(""); setBrief(""); setProducts([]);
             if (data.status === "review") toast.success("Zenad AI wrote your ads. Preview and approve them.");
-            else if (data.status === "awaiting_credit") toast.message("Campaign saved. Zenad AI starts once your ad credit covers one day of budget.");
+            else if (data.status === "awaiting_credit") toast.message("Campaign saved. Zenad AI starts when your ad credit covers the required budget.");
             else toast.success("Campaign sent to Zenad AI.");
         } catch (e) {
             toast.error(e instanceof Error ? e.message : "Could not create the campaign.");
@@ -155,11 +163,15 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-sm">
                 <p className="text-slate-500 dark:text-slate-400">Ad credit on Zenad</p>
-                <p className="font-semibold text-slate-900 dark:text-white">{usd(creditCents)} {hasCredit && budgetCents > 0 && <span className="font-normal text-slate-500">· covers about {daysCovered} day{daysCovered === 1 ? "" : "s"}</span>}</p>
+                <p className="font-semibold text-slate-900 dark:text-white">{usd(creditCents)}</p>
             </div>
             {!hasCredit ? (
                 <button type="button" onClick={openBuy} className="flex h-12 items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 text-sm font-bold text-slate-950 hover:bg-amber-300">
                     <Wallet className="h-4 w-4" /> Buy ad credit to continue
+                </button>
+            ) : durationDays && !coversSelectedBudget ? (
+                <button type="button" onClick={openBuy} className="flex h-12 items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 text-sm font-bold text-slate-950 hover:bg-amber-300">
+                    <Wallet className="h-4 w-4" /> Add {usd(requiredCents - creditCents)} to create
                 </button>
             ) : (
                 <button type="button" onClick={submit} disabled={submitting}
@@ -241,7 +253,7 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
                         className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 focus:ring-4 focus:ring-slate-900/5 dark:border-slate-700 dark:bg-slate-900 dark:text-white" />
                 </Section>
 
-                <Section n={4} title="Budget and run time" hint="Spent from your Zenad ad credit through the day, at your daily budget."
+                <Section n={4} title="Budget and run time" hint="For a fixed duration, the full budget is charged when you create the campaign. Until-paused campaigns are charged daily."
                     locked={!hasCredit ? (
                         <div className="absolute inset-0 flex flex-col items-center justify-center rounded-2xl bg-white/90 p-5 text-center backdrop-blur-[3px] dark:bg-slate-950/90">
                             <span className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"><Lock className="h-5 w-5" /></span>
@@ -288,13 +300,15 @@ export default function ZenadCreateSheet({ open, onClose, uid, userData, apiKey,
                         <div><dt className="text-[11px] uppercase tracking-wide text-slate-500">Runs for</dt><dd className="text-sm font-bold text-slate-900 dark:text-white">{durationDays ? `${durationDays} day${durationDays === 1 ? "" : "s"}` : "Until paused"}</dd></div>
                         <div><dt className="text-[11px] uppercase tracking-wide text-slate-500">Total</dt><dd className="text-sm font-bold text-slate-900 dark:text-white">{totalCents !== null ? usd(totalCents) : "—"}</dd></div>
                     </dl>
-                    {hasCredit && (
-                        <p className={cn("mt-2 text-[13px]", coversOneDay ? "text-slate-500 dark:text-slate-400" : "text-amber-700 dark:text-amber-300")}>
-                            {coversOneDay
-                                ? `Your ads spend ${usd(budgetCents)} a day from your ad credit, a little at a time, so your balance goes down while they run.`
-                                : `Your credit is less than one day of budget. The campaign waits on Zenad until you add more.`}
-                        </p>
-                    )}
+                    <p className={cn("mt-2 text-[13px]", coversSelectedBudget ? "text-slate-500 dark:text-slate-400" : "text-amber-700 dark:text-amber-300")}>
+                        {durationDays
+                            ? coversSelectedBudget
+                                ? `${usd(totalCents || 0)} will be charged upfront. Unused budget is returned if you pause before the campaign ends.`
+                                : `This campaign needs ${usd(totalCents || 0)} upfront; your balance is ${usd(creditCents)}.`
+                            : coversOneDay
+                                ? `Until-paused campaigns use ${usd(budgetCents)} per day while live.`
+                                : `Add at least ${usd(budgetCents)} to start this until-paused campaign.`}
+                    </p>
                 </Section>
             </div>
         </Sheet>
