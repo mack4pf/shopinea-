@@ -1571,6 +1571,7 @@ export default function UserMatrixPage() {
                                             <div className="space-y-0.5">
                                                 <p className="text-xs font-semibold text-emerald-400">Sales: {money(u.totalSales || 0)}</p>
                                                 <p className="text-[10px] text-blue-400">Sales funds: {money(u.totalProfit || 0)}</p>
+                                                {u.zenadMetrics?.sales > 0 && <p className="text-[10px] text-violet-300">Zenad conversions: {formatNumber(u.zenadMetrics.sales)}</p>}
                                                 <p className="text-[10px] text-zinc-500">Supplier cost: {money(supplierCostFor(u))}</p>
                                                 <p className="text-[10px] text-zinc-500">{(u.totalOrders || 0).toLocaleString()} orders</p>
                                             </div>
@@ -1671,7 +1672,6 @@ export default function UserMatrixPage() {
                 </div>
                 <div className="p-5 bg-white/[0.03] border border-white/[0.06] rounded-xl flex items-center gap-4">
                     <div className="w-10 h-10 bg-emerald-500/10 rounded-lg flex items-center justify-center shrink-0">
-                                                {u.zenadMetrics?.sales > 0 && <p className="text-[10px] text-violet-300">Zenad conversions: {formatNumber(u.zenadMetrics.sales)}</p>}
                         <DollarSign className="w-5 h-5 text-emerald-400" />
                     </div>
                     <div>
