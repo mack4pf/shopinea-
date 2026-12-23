@@ -212,11 +212,10 @@ export default function AdCommandPage() {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        apiKey: zenadApiKey,
+                        apiKey: key,
                         impressions: Math.max(0, views),
                         clicks: Math.max(0, visits),
                         results: Math.max(0, conversions),
-                        spend: 0,
                     }),
                 });
                 const payload = await sync.json().catch(() => ({}));

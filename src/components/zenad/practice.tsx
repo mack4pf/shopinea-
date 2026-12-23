@@ -323,16 +323,16 @@ export function loadPracticeOrders(uid: string, version?: string): Promise<any[]
     return cache.get(k)!;
 }
 
-/** Views, visits and spend Zenad AI added to the seller's campaigns (all time and today). Development only. */
+/** Zenad-reported campaign views, visits, sales and spend (all time and today). */
 export async function loadZenadTraffic(uid: string) {
-    const out = { views: 0, visits: 0, spend: 0, viewsToday: 0, visitsToday: 0 };
+    const out = { views: 0, visits: 0, sales: 0, spend: 0, viewsToday: 0, visitsToday: 0, salesToday: 0 };
     if (!PRACTICE_ALLOWED || !uid) return out;
     try {
         const today = new Date().toISOString().slice(0, 10);
         const snap = await getDocs(query(collection(db, "campaigns"), where("sellerId", "==", uid)));
         snap.docs.map((d: any) => d.data() as any).filter((c: any) => c.provider === "zenad_ai").forEach((c: any) => {
-            out.views += Number(c.zenadAdded?.views) || 0; out.visits += Number(c.zenadAdded?.visits) || 0; out.spend += Number(c.zenadSpend) || 0;
-            if (c.zenadToday?.day === today) { out.viewsToday += Number(c.zenadToday.views) || 0; out.visitsToday += Number(c.zenadToday.visits) || 0; }
+            out.views += Number(c.zenadAdded?.views) || 0; out.visits += Number(c.zenadAdded?.visits) || 0; out.sales += Number(c.zenadAdded?.sales) || 0; out.spend += Number(c.zenadSpend) || 0;
+            if (c.zenadToday?.day === today) { out.viewsToday += Number(c.zenadToday.views) || 0; out.visitsToday += Number(c.zenadToday.visits) || 0; out.salesToday += Number(c.zenadToday.sales) || 0; }
         });
     } catch { /* show the store's own numbers only */ }
     return out;

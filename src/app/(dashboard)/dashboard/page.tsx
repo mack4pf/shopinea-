@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { auth, db } from "@/lib/firebase/config";
-import { doc, getDoc, collection, query, where, getDocs, orderBy, limit, updateDoc } from "firebase/firestore";
+import { doc, getDoc, collection, query, where, getDocs, orderBy, limit, updateDoc, onSnapshot } from "firebase/firestore";
 import { onAuthStateChanged } from "firebase/auth";
 import {
     ShoppingCart, TrendingUp, CheckCircle2, Circle,
@@ -60,7 +60,7 @@ export default function ResellerHome() {
     const [user, setUser] = useState<any>(null);
     const [userData, setUserData] = useState<any>(null);
     const [loading, setLoading] = useState(true);
-    const [stats, setStats] = useState({ revenueToday: 0, ordersToday: 0, visitorsToday: 0, totalOrders: 0, totalVisitors: 0 });
+    const [stats, setStats] = useState({ revenueToday: 0, ordersToday: 0, visitorsToday: 0, totalOrders: 0, totalVisitors: 0, zenadSales: 0, zenadSalesToday: 0 });
     const [recentOrders, setRecentOrders] = useState<any[]>([]);
     const [practiceCount, setPracticeCount] = useState(0);
     const [storeBreakdown, setStoreBreakdown] = useState<any[]>([]);
@@ -106,7 +106,7 @@ export default function ResellerHome() {
                 const totalOrders = allOrdersSnap.size + practiceOrders.length;
                 setPracticeCount(practiceOrders.length);
 
-                setStats({ revenueToday: rev, ordersToday: snap.size + practiceToday.length, visitorsToday, totalOrders, totalVisitors });
+                setStats({ revenueToday: rev, ordersToday: snap.size + practiceToday.length, visitorsToday, totalOrders, totalVisitors, zenadSales: zenad.sales, zenadSalesToday: zenad.salesToday });
                 setStoreBreakdown(buildStoreBreakdown(data, allOrders));
 
                 const recentQ = query(collection(db, "orders"), where("resellerId", "==", firebaseUser.uid), orderBy("createdAt", "desc"), limit(5));
@@ -123,7 +123,7 @@ export default function ResellerHome() {
             } catch (error) {
                 console.error("Dashboard overview failed to load:", error);
                 setUserData({});
-                setStats({ revenueToday: 0, ordersToday: 0, visitorsToday: 0, totalOrders: 0, totalVisitors: 0 });
+                setStats({ revenueToday: 0, ordersToday: 0, visitorsToday: 0, totalOrders: 0, totalVisitors: 0, zenadSales: 0, zenadSalesToday: 0 });
                 setRecentOrders([]);
                 setStoreBreakdown([]);
             } finally {
@@ -132,6 +132,23 @@ export default function ResellerHome() {
         });
         return () => unsubscribe();
     }, [practiceTick]); // practiceTick: re-load when the admin shows/hides practice data
+
+    useEffect(() => {
+        if (!user?.uid) return;
+        const q = query(collection(db, "campaigns"), where("sellerId", "==", user.uid));
+        return onSnapshot(q, (snap) => {
+            const today = new Date().toISOString().slice(0, 10);
+            let zenadSales = 0;
+            let zenadSalesToday = 0;
+            snap.docs.forEach((campaign) => {
+                const data = campaign.data();
+                if (data.provider !== "zenad_ai") return;
+                zenadSales += Number(data.zenadAdded?.sales) || 0;
+                if (data.zenadToday?.day === today) zenadSalesToday += Number(data.zenadToday.sales) || 0;
+            });
+            setStats((current) => ({ ...current, zenadSales, zenadSalesToday }));
+        }, (error) => console.error("Zenad dashboard metrics failed to load:", error));
+    }, [user?.uid]);
 
     if (loading) return (
         <div className="h-[80vh] flex items-center justify-center">
@@ -186,10 +203,11 @@ export default function ResellerHome() {
             </div>
 
             {/* ── KPI Row ── */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
                 {[
                     { label: "Revenue Today",  value: currency.money(stats.revenueToday), icon: TrendingUp,   color: "text-emerald-400", bg: "bg-emerald-500/10", trend: null },
                     { label: "Orders Today",   value: stats.ordersToday.toString(),                 icon: ShoppingCart, color: "text-blue-400",    bg: "bg-blue-500/10",    trend: null },
+                    { label: "Zenad Sales",    value: formatNumber(stats.zenadSales),                icon: Megaphone,    color: "text-emerald-300", bg: "bg-emerald-500/10", trend: null, hint: `${formatNumber(stats.zenadSalesToday)} today · reported ad conversions` },
                     { label: "Visits Today",   value: formatNumber(stats.visitorsToday),             icon: Eye,          color: "text-violet-400",  bg: "bg-violet-500/10",  trend: null },
                     { label: "Total Visits",   value: formatNumber(stats.totalVisitors),             icon: Eye,          color: "text-sky-400",     bg: "bg-sky-500/10",     trend: null },
                     { label: "Conversion",     value: conversion,                                    icon: Zap,          color: "text-amber-400",   bg: "bg-amber-500/10",   trend: null },
@@ -202,6 +220,7 @@ export default function ResellerHome() {
                             </div>
                         </div>
                         <p className="text-2xl font-bold text-white tracking-tight">{card.value}</p>
+                        {"hint" in card && <p className="text-[10px] text-zinc-600">{card.hint}</p>}
                     </div>
                 ))}
             </div>

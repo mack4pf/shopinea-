@@ -55,8 +55,9 @@ export async function runZenadSync({ uid, apiKey, salesByCountry }: { uid: strin
                 status: zenadToShoplineaStatus(r.status), zenadStatus: r.status, zenadSpend: n(r.spendCents) / 100,
                 views: z.views, impressions: z.views, visits: z.visits, clicks: z.visits, conversions: z.sales, spend: 0, zenadAdded: z,
                 countryReach: Array.isArray(r.zenadCountries) ? r.zenadCountries : [], isPostpaid: false, createdAt: serverTimestamp(),
-            }).catch(() => null);
-            if (ref) { known.add(String(r.id)); docs.push({ id: ref.id, sellerId: uid, provider: "zenad_ai", zenadCampaignId: String(r.id), zenadAdded: z, countryReach: r.zenadCountries || [] }); }
+            });
+            known.add(String(r.id));
+            docs.push({ id: ref.id, sellerId: uid, provider: "zenad_ai", zenadCampaignId: String(r.id), zenadAdded: z, countryReach: r.zenadCountries || [] });
         }
         const byId = new Map<string, any>((res.campaigns || []).map((c: any) => [String(c.id), c]));
         await Promise.all(docs.map(async (c: any) => {
@@ -89,7 +90,7 @@ export async function runZenadSync({ uid, apiKey, salesByCountry }: { uid: strin
             const current: string[] = (Array.isArray(c.countryReach) ? c.countryReach : c.countryReach ? [c.countryReach] : []).map(String);
             const extra = (Array.isArray(r.zenadCountries) ? r.zenadCountries : []).filter((x: string) => !current.some((y) => y.toLowerCase() === String(x).toLowerCase()));
             if (extra.length) patch.countryReach = [...current, ...extra].slice(0, 30);
-            if (Object.keys(patch).length) await updateDoc(doc(db, "campaigns", c.id), patch).catch(() => {});
+            if (Object.keys(patch).length) await updateDoc(doc(db, "campaigns", c.id), patch);
         }));
         await reconcileZenadSales(uid, (res.campaigns || []) as any[], docs).catch(() => 0);
         const practice = await applyPractice(uid, res.practice, docs).catch(() => ({ on: false, delivered: [] as string[] }));

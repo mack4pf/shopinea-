@@ -207,7 +207,7 @@ export default function ZenadAdsHub({ uid, userData, campaigns, salesByCountry }
     const totals = useMemo(() => {
         const t = campaigns.reduce((a, c) => ({ spend: a.spend + (c.spendUsd || 0), views: a.views + c.views, visits: a.visits + c.visits, sales: a.sales + c.sales }), { spend: 0, views: 0, visits: 0, sales: 0 });
         const countrySet = new Set<string>([...Object.keys(salesByCountry), ...campaigns.flatMap((c) => c.countries)]);
-        return { ...t, conversion: t.visits ? (t.sales / t.visits) * 100 : 0, countries: countrySet.size, live: campaigns.filter((c) => c.status === "active").length };
+        return { ...t, conversion: t.visits ? (t.sales / t.visits) * 100 : 0, costPerSale: t.spend > 0 && t.sales > 0 ? t.spend / t.sales : null, countries: countrySet.size, live: campaigns.filter((c) => c.status === "active").length };
     }, [campaigns, salesByCountry]);
 
     const byCampaign = useMemo(() => [...campaigns].sort((a, b) => b.views - a.views).slice(0, 6)
@@ -361,11 +361,12 @@ export default function ZenadAdsHub({ uid, userData, campaigns, salesByCountry }
             <PracticePanel variant="ads" />
 
             {/* Analytics */}
-            <section className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <section className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-7">
                 <Kpi icon={Wallet} label="Ad spend" value={`$${totals.spend.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 })}`} hint="From your Zenad ad credit" accent="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200" />
                 <Kpi icon={Eye} label="Views" value={compact(totals.views)} hint={`${totals.views.toLocaleString()} total`} accent="bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300" />
                 <Kpi icon={MousePointerClick} label="Visits" value={compact(totals.visits)} hint={totals.views ? `${((totals.visits / totals.views) * 100).toFixed(1)}% of views` : "Store visits"} accent="bg-sky-50 text-sky-600 dark:bg-sky-500/10 dark:text-sky-300" />
                 <Kpi icon={ShoppingBag} label="Sales" value={compact(totals.sales)} hint={`${totals.sales.toLocaleString()} orders`} accent="bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300" />
+                <Kpi icon={BarChart3} label="Cost per sale" value={totals.costPerSale === null ? "—" : usd(totals.costPerSale * 100)} hint={totals.costPerSale === null ? "Shows after spend and sales" : "Ad spend divided by sales"} accent="bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300" />
                 <Kpi icon={TrendingUp} label="Conversion" value={`${totals.conversion.toFixed(2)}%`} hint="Sales per visit" accent="bg-violet-50 text-violet-600 dark:bg-violet-500/10 dark:text-violet-300" />
                 <Kpi icon={Globe} label="Countries" value={String(totals.countries)} hint={`${totals.live} live campaign${totals.live === 1 ? "" : "s"}`} accent="bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300" />
             </section>

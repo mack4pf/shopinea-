@@ -15,6 +15,7 @@ import AdDepositModal from "@/components/modals/AdDepositModal";
 import { useCurrency } from "@/hooks/useCurrency";
 import { PracticePanel } from "@/components/zenad/practice";
 import { DEFAULT_WITHDRAWAL_DAY, getNextWithdrawalDate, getWithdrawalDayLabel, normalizeWithdrawalDay } from "@/lib/withdrawal-policy";
+import { toast } from "sonner";
 
 const safeText = (value: unknown) => String(value || "");
 
@@ -56,15 +57,30 @@ export default function WalletPage() {
     };
 
     useEffect(() => {
+        let unsubscribeUser: (() => void) | null = null;
         const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+            unsubscribeUser?.();
+            unsubscribeUser = null;
             if (firebaseUser) {
                 setUser(firebaseUser);
-                await refreshUserData(firebaseUser.uid);
+                unsubscribeUser = onSnapshot(
+                    doc(db, "users", firebaseUser.uid),
+                    (snapshot) => {
+                        if (snapshot.exists()) setUserData({ uid: snapshot.id, ...snapshot.data() });
+                    },
+                    (error) => {
+                        console.error("Could not load live wallet balances:", error);
+                        toast.error("Wallet balances could not be refreshed.");
+                    },
+                );
                 await fetchTransactions(firebaseUser.uid);
             }
             setLoading(false);
         });
-        return () => unsubscribe();
+        return () => {
+            unsubscribe();
+            unsubscribeUser?.();
+        };
     }, []);
 
     const currency = useCurrency(userData);
@@ -79,11 +95,14 @@ export default function WalletPage() {
         </div>
     );
 
+    const payoutBalance = Number(userData?.payoutBalance) || 0;
+    const pendingPayout = Number(userData?.pendingPayout) || 0;
     const walletCards = [
-        { label: "Available Earnings", value: currency.money(userData?.payoutBalance || 0), icon: Wallet, iconColor: "text-emerald-500", iconBg: "bg-emerald-500/10", desc: "Ready to withdraw" },
-        { label: "Locked Earnings", value: currency.money(userData?.pendingPayout || 0), icon: Clock, iconColor: "text-amber-500", iconBg: "bg-amber-500/10", desc: "Awaiting delivery" },
-        { label: "Buying Wallet", value: currency.money(userData?.walletBalance || 0), icon: CreditCard, iconColor: "text-blue-500", iconBg: "bg-blue-500/10", desc: "For supplier costs" },
-        { label: "Ads Budget", value: currency.money(userData?.adWalletBalance || 0), icon: Zap, iconColor: "text-violet-500", iconBg: "bg-violet-500/10", desc: "Marketing spend" },
+        { label: "Total Earnings", amount: payoutBalance + pendingPayout, icon: Wallet, iconColor: "text-cyan-500", iconBg: "bg-cyan-500/10", desc: "Available plus locked earnings" },
+        { label: "Available Earnings", amount: payoutBalance, icon: Wallet, iconColor: "text-emerald-500", iconBg: "bg-emerald-500/10", desc: "Ready to withdraw" },
+        { label: "Locked Earnings", amount: pendingPayout, icon: Clock, iconColor: "text-amber-500", iconBg: "bg-amber-500/10", desc: "Awaiting delivery" },
+        { label: "Buying Wallet", amount: Number(userData?.walletBalance) || 0, icon: CreditCard, iconColor: "text-blue-500", iconBg: "bg-blue-500/10", desc: "For supplier costs" },
+        { label: "Ads Budget", amount: Number(userData?.adWalletBalance) || 0, icon: Zap, iconColor: "text-violet-500", iconBg: "bg-violet-500/10", desc: "Marketing spend" },
     ];
 
     const getTypeIcon = (type: string) => {
@@ -135,7 +154,7 @@ export default function WalletPage() {
             <PracticePanel variant="wallet" />
 
             {/* Balance Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
                 {walletCards.map((card, i) => (
                     <div key={i} className="bg-white/[0.03] border border-white/[0.06] rounded-xl p-5 hover:bg-white/[0.05] transition-colors">
                         <div className="flex items-center justify-between mb-4">
@@ -144,8 +163,8 @@ export default function WalletPage() {
                                 <card.icon className={`w-4 h-4 ${card.iconColor}`} />
                             </div>
                         </div>
-                        <p className="text-2xl font-bold text-white">{card.value}</p>
-                        <p className="text-xs text-zinc-600 mt-1">{card.desc}</p>
+                        <p className="text-2xl font-bold text-white">{card.amount > 0 ? currency.money(card.amount) : "—"}</p>
+                        <p className="text-xs text-zinc-600 mt-1">{card.amount > 0 ? card.desc : "No balance yet"}</p>
                     </div>
                 ))}
             </div>

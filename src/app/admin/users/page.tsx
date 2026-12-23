@@ -44,7 +44,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { onAuthStateChanged } from "firebase/auth";
 import { Modal } from "@/components/ui/modal";
-import { where, addDoc, serverTimestamp, getDoc, collection, doc, getDocs, increment, orderBy, query, runTransaction, updateDoc } from "firebase/firestore";
+import { where, addDoc, serverTimestamp, getDoc, collection, doc, getDocs, increment, orderBy, onSnapshot, query, runTransaction, updateDoc } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase/config";
 import { useState, useEffect } from "react";
 import { SUBSCRIPTION_PLANS, getPlanExpiryDate, getSubscriptionPlan } from "@/lib/plans";
@@ -323,6 +323,7 @@ export default function UserMatrixPage() {
 
             ordersSnap.docs.forEach(orderDoc => {
                 const order = orderDoc.data();
+            const zenadByUser: Record<string, { views: number; visits: number; sales: number }> = {};
                 const userId = order.resellerId;
                 if (!userId) return;
                 if (!salesByUser[userId]) salesByUser[userId] = { totalSales: 0, totalProfit: 0, totalOrders: 0 };
@@ -343,6 +344,12 @@ export default function UserMatrixPage() {
             });
 
             setUsers(usersList.map(user => ({
+                if (campaign.provider === "zenad_ai") {
+                    if (!zenadByUser[userId]) zenadByUser[userId] = { views: 0, visits: 0, sales: 0 };
+                    zenadByUser[userId].views += numberValue(campaign.zenadAdded?.views);
+                    zenadByUser[userId].visits += numberValue(campaign.zenadAdded?.visits);
+                    zenadByUser[userId].sales += numberValue(campaign.zenadAdded?.sales);
+                }
                 ...user,
                 totalSales: salesByUser[user.id]?.totalSales || 0,
                 totalProfit: salesByUser[user.id]?.totalProfit || 0,
@@ -351,6 +358,7 @@ export default function UserMatrixPage() {
             })));
         } catch (err) {
             console.error(err);
+                zenadMetrics: zenadByUser[user.id] || { views: 0, visits: 0, sales: 0 },
             toast.error("Failed to fetch user database.");
             setLoading(false);
         } finally {
@@ -408,7 +416,13 @@ export default function UserMatrixPage() {
                 where("sellerId", "==", user.id),
                 orderBy("createdAt", "desc")
             ));
-            const campaigns = campaignsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const campaigns = campaignsSnap.docs.map(d => ({ id: d.id, ...d.data() } as {
+                id: string;
+                provider?: unknown;
+                status?: unknown;
+                zenadAdded?: unknown;
+                [key: string]: unknown;
+            }));
             const adStats = campaigns.reduce((summary, campaign: any) => {
                 const status = String(campaign.status || "").toLowerCase();
                 summary.total += 1;
@@ -422,8 +436,18 @@ export default function UserMatrixPage() {
                 totalProfit: summary.totalProfit + Number(order.resellerProfit || 0),
                 totalOrders: summary.totalOrders + 1,
             }), { totalSales: 0, totalProfit: 0, totalOrders: 0 });
+            const zenadMetrics = campaigns.reduce((summary, campaign) => {
+                if (campaign.provider !== "zenad_ai") return summary;
+                const added = campaign.zenadAdded && typeof campaign.zenadAdded === "object"
+                    ? campaign.zenadAdded as Record<string, unknown>
+                    : {};
+                summary.views += numberValue(added.views);
+                summary.visits += numberValue(added.visits);
+                summary.sales += numberValue(added.sales);
+                return summary;
+            }, { views: 0, visits: 0, sales: 0 });
             setUserOrders(orders);
-            setSelectedUser((prev: any) => prev ? { ...prev, ...salesSummary, adStats, adCampaigns: campaigns.slice(0, 5) } : prev);
+            setSelectedUser((prev: any) => prev ? { ...prev, ...salesSummary, adStats, zenadMetrics, adCampaigns: campaigns.slice(0, 5) } : prev);
 
             // Extract unique products from orders for "View Products"
             const products = ordersSnap.docs.map(d => ({ id: d.data().productId, name: d.data().productName }));
@@ -1117,7 +1141,10 @@ export default function UserMatrixPage() {
                 if (typeof window !== 'undefined') window.location.href = '/admin/login';
             }
         });
-        return () => unsub();
+        return () => {
+            unsub();
+            unsubscribeCampaigns?.();
+        };
     }, []);
 
     const toggleAdminStatus = async (userId: string, currentStatus: boolean) => {
@@ -1198,13 +1225,46 @@ export default function UserMatrixPage() {
             });
             setSelectedUser({ ...selectedUser, withdrawalDay: nextDay });
             setUsers((previous) => previous.map((user) => user.id === selectedUser.id
+        let unsubscribeCampaigns: (() => void) | null = null;
                 ? { ...user, withdrawalDay: nextDay }
+            unsubscribeCampaigns?.();
+            unsubscribeCampaigns = null;
                 : user));
             toast.success(nextDay === null
                 ? "This user now follows the global withdrawal date."
                 : `This user's withdrawal date is set to day ${nextDay}.`);
         } catch (error) {
             console.error("Could not save per-user withdrawal schedule:", error);
+                    unsubscribeCampaigns = onSnapshot(
+                        query(collection(db, "campaigns"), where("provider", "==", "zenad_ai")),
+                        (snapshot) => {
+                            const metricsByUser: Record<string, { views: number; visits: number; sales: number }> = {};
+                            snapshot.docs.forEach((campaignDoc) => {
+                                const campaign = campaignDoc.data();
+                                const userId = typeof campaign.sellerId === "string" ? campaign.sellerId : "";
+                                if (!userId) return;
+                                const metrics = metricsByUser[userId] || { views: 0, visits: 0, sales: 0 };
+                                metrics.views += numberValue(campaign.zenadAdded?.views);
+                                metrics.visits += numberValue(campaign.zenadAdded?.visits);
+                                metrics.sales += numberValue(campaign.zenadAdded?.sales);
+                                metricsByUser[userId] = metrics;
+                            });
+                            const emptyMetrics = { views: 0, visits: 0, sales: 0 };
+                            setUsers((current) => current.map((user) => ({
+                                ...user,
+                                zenadMetrics: metricsByUser[user.id] || emptyMetrics,
+                            })));
+                            setSelectedUser((current: Record<string, unknown> | null) => {
+                                if (!current) return current;
+                                const userId = typeof current.id === "string" ? current.id : "";
+                                return { ...current, zenadMetrics: metricsByUser[userId] || emptyMetrics };
+                            });
+                        },
+                        (error) => {
+                            console.error("Live Zenad user metrics update failed:", error);
+                            toast.error("Live Zenad user metrics are unavailable. Refresh to retry.");
+                        },
+                    );
             toast.error("Failed to update this user's withdrawal date.");
         } finally {
             setSavingWithdrawalDay(false);
@@ -1611,6 +1671,7 @@ export default function UserMatrixPage() {
                 </div>
                 <div className="p-5 bg-white/[0.03] border border-white/[0.06] rounded-xl flex items-center gap-4">
                     <div className="w-10 h-10 bg-emerald-500/10 rounded-lg flex items-center justify-center shrink-0">
+                                                {u.zenadMetrics?.sales > 0 && <p className="text-[10px] text-violet-300">Zenad conversions: {formatNumber(u.zenadMetrics.sales)}</p>}
                         <DollarSign className="w-5 h-5 text-emerald-400" />
                     </div>
                     <div>
@@ -1723,7 +1784,7 @@ export default function UserMatrixPage() {
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                             <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
                                 <p className="text-xs text-zinc-500">Total Sales</p>
                                 <p className="text-xl font-bold text-emerald-400">{money(selectedUser.totalSales || 0)}</p>
@@ -1870,6 +1931,16 @@ export default function UserMatrixPage() {
                                         value={conversionRateInput}
                                         onChange={(event) => setConversionRateInput(event.target.value)}
                                         className="h-10 pr-8 bg-white/[0.04] border-white/[0.08] text-white text-sm"
+                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
+                                <p className="text-xs text-zinc-500">Zenad Sales</p>
+                                <p className="text-xl font-bold text-violet-300">{formatNumber(selectedUser.zenadMetrics?.sales)}</p>
+                                <p className="text-[10px] text-zinc-600">Campaign conversions, not wallet earnings</p>
+                            </div>
+                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
+                                <p className="text-xs text-zinc-500">Zenad Views / Visits</p>
+                                <p className="text-xl font-bold text-blue-300">{formatNumber(selectedUser.zenadMetrics?.views)} / {formatNumber(selectedUser.zenadMetrics?.visits)}</p>
+                                <p className="text-[10px] text-zinc-600">Traffic recorded in Zenad AI</p>
+                            </div>
                                         placeholder="Leave blank for automatic"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500">%</span>
