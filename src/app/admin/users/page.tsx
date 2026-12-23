@@ -1816,6 +1816,16 @@ export default function UserMatrixPage() {
                                 <p className="text-xl font-bold text-emerald-300">{formatNumber(runningAdCountFor(selectedUser))}</p>
                                 <p className="text-[10px] text-zinc-600">{formatNumber(totalAdCountFor(selectedUser))} total campaigns</p>
                             </div>
+                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
+                                <p className="text-xs text-zinc-500">Zenad Sales</p>
+                                <p className="text-xl font-bold text-violet-300">{formatNumber(selectedUser.zenadMetrics?.sales)}</p>
+                                <p className="text-[10px] text-zinc-600">Campaign conversions, not wallet earnings</p>
+                            </div>
+                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
+                                <p className="text-xs text-zinc-500">Zenad Views / Visits</p>
+                                <p className="text-xl font-bold text-blue-300">{formatNumber(selectedUser.zenadMetrics?.views)} / {formatNumber(selectedUser.zenadMetrics?.visits)}</p>
+                                <p className="text-[10px] text-zinc-600">Traffic recorded in Zenad AI</p>
+                            </div>
                         </div>
 
                         <div className="rounded-xl border border-emerald-500/15 bg-emerald-500/[0.05] p-5 space-y-4">
@@ -1931,16 +1941,6 @@ export default function UserMatrixPage() {
                                         value={conversionRateInput}
                                         onChange={(event) => setConversionRateInput(event.target.value)}
                                         className="h-10 pr-8 bg-white/[0.04] border-white/[0.08] text-white text-sm"
-                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
-                                <p className="text-xs text-zinc-500">Zenad Sales</p>
-                                <p className="text-xl font-bold text-violet-300">{formatNumber(selectedUser.zenadMetrics?.sales)}</p>
-                                <p className="text-[10px] text-zinc-600">Campaign conversions, not wallet earnings</p>
-                            </div>
-                            <div className="p-4 bg-white/[0.03] border border-white/[0.06] rounded-xl">
-                                <p className="text-xs text-zinc-500">Zenad Views / Visits</p>
-                                <p className="text-xl font-bold text-blue-300">{formatNumber(selectedUser.zenadMetrics?.views)} / {formatNumber(selectedUser.zenadMetrics?.visits)}</p>
-                                <p className="text-[10px] text-zinc-600">Traffic recorded in Zenad AI</p>
-                            </div>
                                         placeholder="Leave blank for automatic"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500">%</span>
