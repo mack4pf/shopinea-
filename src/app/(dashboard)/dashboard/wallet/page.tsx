@@ -230,7 +230,7 @@ export default function WalletPage() {
                                                         {getTypeIcon(transactionType)}
                                                     </div>
                                                     <div>
-                                                        <p className="text-sm font-medium text-zinc-200 capitalize">{transactionType === "admin_deduction" ? `Admin deduction · ${safeText(t.balanceLabel || "Account")}` : transactionType.replace(/_/g, ' ')}</p>
+                                                        <p className="text-sm font-medium text-zinc-200 capitalize">{transactionType === "admin_deduction" ? `Account debit · ${safeText(t.balanceLabel || "Account")}` : transactionType.replace(/_/g, ' ')}</p>
                                                         {t.description && <p className="mt-0.5 max-w-[260px] whitespace-normal break-words text-xs text-zinc-500">{safeText(t.description)}</p>}
                                                         <p className="text-xs text-zinc-600">
                                                             {t.createdAt?.toDate ? t.createdAt.toDate().toLocaleDateString() : 'N/A'}

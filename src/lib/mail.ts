@@ -187,6 +187,50 @@ export const getAdminCustomEmailHtml = (customBody: string, subjectTitle: string
     </div>
 `);
 
+const escapeMailHtml = (value: unknown) => String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+export const getAccountDebitEmailHtml = ({
+    userName,
+    amount,
+    accountLabel,
+    reason,
+    payoutDetails,
+    reference,
+    balanceBefore,
+    balanceAfter,
+}: {
+    userName: string;
+    amount: number;
+    accountLabel: string;
+    reason: string;
+    payoutDetails?: string;
+    reference: string;
+    balanceBefore: number;
+    balanceAfter: number;
+}) => {
+    const money = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return baseTemplate(`
+        <span class="badge" style="background-color: #fee2e2; color: #991b1b; margin-bottom: 16px;">Account Update</span>
+        <h2>Your account balance was debited</h2>
+        <p>Hello ${escapeMailHtml(userName || "Merchant")},</p>
+        <p>A debit of <strong>${money(amount)}</strong> was applied to your <strong>${escapeMailHtml(accountLabel)}</strong>.</p>
+        <div class="box">
+            <p><strong>Reason:</strong> ${escapeMailHtml(reason)}</p>
+            ${payoutDetails ? `<p><strong>Payout details:</strong> ${escapeMailHtml(payoutDetails)}</p>` : ""}
+            <p><strong>Balance before:</strong> ${money(balanceBefore)}</p>
+            <p><strong>Balance after:</strong> ${money(balanceAfter)}</p>
+            <p><strong>Transaction reference:</strong> ${escapeMailHtml(reference)}</p>
+        </div>
+        <p>If you have questions about this account debit, please contact Shoplinea Support.</p>
+        <a href="https://shoplinea.pro/dashboard/wallet" style="color: white" class="button">View Wallet</a>
+    `);
+};
+
 export const getWelcomeEmailHtml = (userName: string) => baseTemplate(`
     <span class="badge" style="margin-bottom: 16px;">Welcome</span>
     <h2>Your Shoplinea account is ready</h2>

@@ -197,7 +197,7 @@ export default function TransactionHistoryPage() {
                                             </div>
                                         </td>
                                         <td className="py-4 px-4">
-                                            <span className="text-xs text-zinc-400 capitalize">{recordType.replace(/_/g, ' ')}</span>
+                                            <span className="text-xs text-zinc-400 capitalize">{recordType === "admin_deduction" ? "Account debit" : recordType.replace(/_/g, ' ')}</span>
                                         </td>
                                         <td className="py-4 px-4">
                                             {recordType === 'order'

@@ -65,7 +65,8 @@ export default function NotificationsPage() {
             case 'ad_approval': return <Megaphone className="w-4 h-4" />;
             case 'wallet':
             case 'deposit':
-            case 'payout': return <ArrowUpRight className="w-4 h-4" />;
+            case 'payout':
+            case 'account_debit': return <ArrowUpRight className="w-4 h-4" />;
             case 'withdrawal':
             case 'withdrawal_update': return <Wallet className="w-4 h-4" />;
             case 'support':
@@ -90,6 +91,7 @@ export default function NotificationsPage() {
             case 'wallet':
             case 'deposit':
             case 'payout': return 'bg-blue-500/10 text-blue-500';
+            case 'account_debit': return 'bg-red-500/10 text-red-500';
             case 'withdrawal':
             case 'withdrawal_update': return 'bg-cyan-500/10 text-cyan-500';
             case 'support':

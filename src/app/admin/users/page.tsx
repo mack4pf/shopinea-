@@ -211,9 +211,10 @@ export default function UserMatrixPage() {
     const [manualPaymentNote, setManualPaymentNote] = useState("");
     const [manualPaymentPlanId, setManualPaymentPlanId] = useState(ADMIN_PAYMENT_PLANS[0].id);
     const [manualPaymentSaving, setManualPaymentSaving] = useState(false);
-    const [deductionBalanceType, setDeductionBalanceType] = useState<"walletBalance" | "adWalletBalance">("walletBalance");
+    const [deductionBalanceType, setDeductionBalanceType] = useState<"payoutBalance" | "walletBalance" | "adWalletBalance">("payoutBalance");
     const [deductionAmount, setDeductionAmount] = useState("");
     const [deductionReason, setDeductionReason] = useState("");
+    const [deductionReference, setDeductionReference] = useState("");
     const [deductionSaving, setDeductionSaving] = useState(false);
     const [quickPlanId, setQuickPlanId] = useState(ADMIN_PAYMENT_PLANS[0].id);
     const [activatingPlan, setActivatingPlan] = useState(false);
@@ -904,6 +905,11 @@ export default function UserMatrixPage() {
         if (!selectedUser || deductionSaving) return;
         const amount = Number(deductionAmount);
         const reason = deductionReason.trim();
+        const payoutDetails = deductionReference.trim();
+        if (!selectedUser.email) {
+            toast.error("This user has no email address, so the debit cannot be submitted.");
+            return;
+        }
         if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) / 100 !== amount) {
             toast.error("Enter a valid amount with no more than two decimal places.");
             return;
@@ -913,14 +919,21 @@ export default function UserMatrixPage() {
             return;
         }
 
-        const balanceLabel = deductionBalanceType === "walletBalance" ? "Wallet" : "Ad Wallet";
+        const balanceLabels = {
+            payoutBalance: "Available Payout Balance",
+            walletBalance: "Buying Wallet",
+            adWalletBalance: "Ads Budget",
+        } as const;
+        const balanceLabel = balanceLabels[deductionBalanceType];
         const currentBalance = numberValue(selectedUser[deductionBalanceType]);
-        if (!window.confirm(`Deduct $${amount.toLocaleString()} from this user's ${balanceLabel}?\n\nReason: ${reason}\n\nCurrent balance: $${currentBalance.toLocaleString()}`)) return;
+        const balanceAfterPreview = Math.round((currentBalance - amount) * 100) / 100;
+        if (!window.confirm(`Debit $${amount.toLocaleString()} from this user's ${balanceLabel}?\n\nReason: ${reason}${payoutDetails ? `\nPayout/reference details: ${payoutDetails}` : ""}\n\nCurrent balance: $${currentBalance.toLocaleString()}\nBalance after debit: $${balanceAfterPreview.toLocaleString()}`)) return;
 
         setDeductionSaving(true);
         try {
             const userRef = doc(db, "users", selectedUser.id);
             const transactionRef = doc(collection(db, "transactions"));
+            const notificationRef = doc(collection(db, "notifications"));
             const adminUid = auth.currentUser?.uid;
             if (!adminUid) throw new Error("Your admin session has expired. Sign in again.");
             let remainingBalance = 0;
@@ -945,10 +958,11 @@ export default function UserMatrixPage() {
                     type: "admin_deduction",
                     amount,
                     status: "completed",
-                    method: "Admin balance adjustment",
-                    reference: `ADMIN-DEDUCT-${transactionRef.id}`,
-                    description: `Admin deduction from ${balanceLabel}: ${reason}`,
+                    method: "Account balance adjustment",
+                    reference: `DEBIT-${transactionRef.id}`,
+                    description: `Account debit from ${balanceLabel}: ${reason}${payoutDetails ? ` · Reference/details: ${payoutDetails}` : ""}`,
                     note: reason,
+                    payoutDetails: payoutDetails || null,
                     balanceType: deductionBalanceType,
                     balanceLabel,
                     balanceBefore,
@@ -958,6 +972,14 @@ export default function UserMatrixPage() {
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
                 });
+                firestoreTransaction.set(notificationRef, {
+                    userId: selectedUser.id,
+                    type: "account_debit",
+                    title: "Account balance debited",
+                    description: `$${amount.toLocaleString()} was debited from your ${balanceLabel}. Reason: ${reason}${payoutDetails ? ` Details: ${payoutDetails}` : ""}`,
+                    read: false,
+                    createdAt: serverTimestamp(),
+                });
             });
 
             setSelectedUser({ ...selectedUser, [deductionBalanceType]: remainingBalance });
@@ -966,7 +988,33 @@ export default function UserMatrixPage() {
                 : user));
             setDeductionAmount("");
             setDeductionReason("");
-            toast.success(`${money(amount)} deducted from ${balanceLabel}.`);
+            setDeductionReference("");
+
+            try {
+                const emailResponse = await fetch("/api/send-email", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        type: "account-debit",
+                        to: selectedUser.email,
+                        data: {
+                            userName: selectedUser.displayName || selectedUser.fullName || "Merchant",
+                            amount,
+                            accountLabel: balanceLabel,
+                            reason,
+                            payoutDetails,
+                            reference: `DEBIT-${transactionRef.id}`,
+                            balanceBefore: currentBalance,
+                            balanceAfter: remainingBalance,
+                        },
+                    }),
+                });
+                if (!emailResponse.ok) throw new Error("Debit email request failed.");
+                toast.success(`${money(amount)} debited from ${balanceLabel}; the user was notified by email.`);
+            } catch (emailError) {
+                console.error("Balance was debited, but the notification email failed:", emailError);
+                toast.error(`${money(amount)} was debited and recorded, but the user email could not be sent.`);
+            }
         } catch (error) {
             console.error("Admin balance deduction failed:", error);
             toast.error(error instanceof Error ? error.message : "Could not deduct funds.");
@@ -2382,19 +2430,20 @@ export default function UserMatrixPage() {
                                 <span className="ml-auto text-[10px] text-rose-300/70">Recorded in transaction history</span>
                             </div>
                             <p className="text-xs text-zinc-400">
-                                Wallet: {money(selectedUser.walletBalance || 0)} · Ad Wallet: {money(selectedUser.adWalletBalance || 0)}. Funds cannot be deducted below zero. Escrow is not affected.
+                                Available payout: {money(selectedUser.payoutBalance || 0)} · Buying wallet: {money(selectedUser.walletBalance || 0)} · Ads budget: {money(selectedUser.adWalletBalance || 0)}. Balances cannot be debited below zero. Locked earnings and escrow are not affected.
                             </p>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div className="space-y-1">
                                     <Label className="text-xs text-zinc-400 font-medium">Account balance</Label>
                                     <select
                                         value={deductionBalanceType}
-                                        onChange={(event) => setDeductionBalanceType(event.target.value as "walletBalance" | "adWalletBalance")}
+                                        onChange={(event) => setDeductionBalanceType(event.target.value as "payoutBalance" | "walletBalance" | "adWalletBalance")}
                                         disabled={deductionSaving}
                                         className="w-full h-10 bg-white/[0.04] border border-white/[0.08] rounded-lg text-white text-sm px-3 outline-none focus:border-rose-500/40 disabled:opacity-50"
                                     >
-                                        <option value="walletBalance" className="bg-zinc-900">Wallet ({money(selectedUser.walletBalance || 0)})</option>
-                                        <option value="adWalletBalance" className="bg-zinc-900">Ad Wallet ({money(selectedUser.adWalletBalance || 0)})</option>
+                                        <option value="payoutBalance" className="bg-zinc-900">Available Payout ({money(selectedUser.payoutBalance || 0)})</option>
+                                        <option value="walletBalance" className="bg-zinc-900">Buying Wallet ({money(selectedUser.walletBalance || 0)})</option>
+                                        <option value="adWalletBalance" className="bg-zinc-900">Ads Budget ({money(selectedUser.adWalletBalance || 0)})</option>
                                     </select>
                                 </div>
                                 <div className="space-y-1">
@@ -2412,14 +2461,25 @@ export default function UserMatrixPage() {
                                     />
                                 </div>
                                 <div className="space-y-1 md:col-span-2">
-                                    <Label className="text-xs text-zinc-400 font-medium">Reason (required; visible in transaction history)</Label>
+                                    <Label className="text-xs text-zinc-400 font-medium">Reason (required; shown in transaction history and email)</Label>
                                     <textarea
                                         value={deductionReason}
                                         onChange={(event) => setDeductionReason(event.target.value)}
-                                        placeholder="Explain why these funds are being deducted"
+                                        placeholder="Explain why the account is being debited"
                                         maxLength={500}
                                         disabled={deductionSaving}
                                         className="w-full h-20 bg-white/[0.04] border border-white/[0.08] rounded-lg text-white text-sm p-3 outline-none focus:border-rose-500/40 transition-colors resize-y disabled:opacity-50"
+                                    />
+                                </div>
+                                <div className="space-y-1 md:col-span-2">
+                                    <Label className="text-xs text-zinc-400 font-medium">Payout details or reference (optional)</Label>
+                                    <Input
+                                        value={deductionReference}
+                                        onChange={(event) => setDeductionReference(event.target.value)}
+                                        placeholder="Payout reference, adjustment details, or related record"
+                                        maxLength={200}
+                                        disabled={deductionSaving}
+                                        className="h-10 bg-white/[0.04] border-white/[0.08] text-white text-sm"
                                     />
                                 </div>
                             </div>
@@ -2430,7 +2490,7 @@ export default function UserMatrixPage() {
                                 className="w-full h-10 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-bold rounded-lg flex items-center justify-center gap-2 transition-colors"
                             >
                                 {deductionSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUpRight className="w-4 h-4" />}
-                                {deductionSaving ? "Deducting funds..." : "Deduct Funds"}
+                                {deductionSaving ? "Debiting balance..." : "Debit Account Balance"}
                             </button>
                         </div>
 
