@@ -9,6 +9,7 @@ import { User, Menu, X, ChevronRight, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ShoplineaLogo } from "@/components/shared/ShoplineaLogo";
 import { ThemeToggle } from "@/components/shared/ThemeToggle";
+import { LanguageSwitcher } from "@/components/shared/LanguageProvider";
 
 export function Navbar() {
     const { user, loading } = useAuth();
@@ -80,6 +81,7 @@ export function Navbar() {
 
                     {/* Desktop Actions */}
                     <div className="hidden md:flex items-center gap-2">
+                        <LanguageSwitcher compact />
                         <ThemeToggle showLabel className={cn(
                             scrolled ? "" : "border-white/15 bg-white/10 text-white hover:bg-white/20 dark:bg-white/10"
                         )} />
@@ -180,6 +182,10 @@ export function Navbar() {
                             <ChevronRight className="w-4 h-4 opacity-40" />
                         </Link>
                     ))}
+                    <label className="mt-4 block space-y-2 border-t border-zinc-100 px-4 pt-4">
+                        <span className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">Language</span>
+                        <LanguageSwitcher />
+                    </label>
                 </nav>
 
                 {/* Drawer footer CTA */}

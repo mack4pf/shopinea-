@@ -4,6 +4,7 @@ import { Toaster } from "sonner";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
 import { FormillaWidget } from "@/components/shared/FormillaWidget";
+import { LanguageProvider } from "@/components/shared/LanguageProvider";
 import { BILLING_EMAIL, LEGAL_EMAIL, PAYMENTS_EMAIL, SEO_KEYWORDS, SITE_DESCRIPTION, SITE_NAME, SITE_URL, SUPPORT_EMAIL } from "@/lib/site";
 
 const plusJakartaSans = Plus_Jakarta_Sans({ subsets: ["latin"] });
@@ -108,10 +109,9 @@ export default function RootLayout({
   };
 
   return (
-    <html lang="en" translate="no" className="notranslate" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
       <head>
         <meta name="color-scheme" content="light dark" />
-        <meta name="google" content="notranslate" />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <script
           type="application/ld+json"
@@ -123,7 +123,9 @@ export default function RootLayout({
         />
       </head>
       <body className={plusJakartaSans.className}>
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <LanguageProvider>{children}</LanguageProvider>
+        </AuthProvider>
         <FormillaWidget />
         <Toaster richColors position="top-center" closeButton />
       </body>
