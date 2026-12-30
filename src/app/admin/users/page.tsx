@@ -1017,7 +1017,13 @@ export default function UserMatrixPage() {
             }
         } catch (error) {
             console.error("Admin balance deduction failed:", error);
-            toast.error(error instanceof Error ? error.message : "Could not deduct funds.");
+            const message = error instanceof Error ? error.message : "Could not deduct funds.";
+            const code = error && typeof error === "object" && "code" in error ? String(error.code).toLowerCase() : "";
+            if (code === "resource-exhausted" || code === "quota-exceeded" || code === "auth/quota-exceeded" || /quota exceeded/i.test(message)) {
+                toast.error("Firestore has reached this project's quota, so the debit was not saved. No balance was changed. Ask the Firebase project owner to check Firestore usage and billing, then retry.");
+            } else {
+                toast.error(message);
+            }
         } finally {
             setDeductionSaving(false);
         }
